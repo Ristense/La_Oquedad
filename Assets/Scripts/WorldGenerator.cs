@@ -166,8 +166,8 @@ public class WorldGenerator : MonoBehaviour
     [Tooltip("Probabilidad de generar luces en el techo de un pasillo (0 a 1)")]
     [Range(0f, 1f)]
     public float probabilidadLuzTecho = 0.5f;
-    [Tooltip("OBSOLETO — lo reemplazó el sistema de CARRILES DE TECHO (ver separacionCarrilesTecho). Se ignora: la separación lateral de las luces ahora sale del carril que les queda libre.")]
-    public float luzTechoOffset = 3.0f;
+    [Tooltip("Capas con las que choca el raycast que cuelga cada luz del techo real del pasillo (LuzPegadaAlTecho). Everything sirve; si alguna luz se cuelga de algo que no es techo, sacá esa capa.")]
+    public LayerMask capasTechoLuces = ~0;
     [Tooltip("Margen mínimo entre cada luz y la pared lateral (unidades). La separación se recorta para respetarlo, evitando que modelos grandes atraviesen la pared.")]
     public float luzTechoMargenPared = 2.0f;
 
@@ -260,8 +260,6 @@ public class WorldGenerator : MonoBehaviour
     public GameObject[] prefabsTuberiaTapon;
     [Tooltip("Altura local (Y dentro de la celda) a la que corre la tubería. Por defecto cerca del techo.")]
     public float alturaTuberia = 17f;
-    [Tooltip("OBSOLETO — lo reemplazó el sistema de CARRILES DE TECHO (ver separacionCarrilesTecho). Se ignora: la posición lateral de la tubería ahora sale de qué carril le tocó, no de este offset.")]
-    public float tuberiaOffsetLateral = 0f;
     [Tooltip("Cuánto largo 'consume' la pieza de curva en cada uno de sus 2 tramos (unidades). Ajustar según el tamaño real del prefab modelado.")]
     public float longitudCurvaTuberia = 2f;
     [Tooltip("Rotación base de la curva si el prefab está modelado mirando hacia otra esquina que la NE por defecto. Ajustar en pasos de 90 (mismo patrón que yawBaseVerticeConvexo).")]
@@ -273,13 +271,6 @@ public class WorldGenerator : MonoBehaviour
 
     [Header("Generación de Biomas")]
     public float escalaDensidad = 0.15f;
-    // DESACTIVADO: probabilidadPuenteAbismo controlaba el puente flotante que el viejo Abismo
-    // (tipo 7) generaba en ly==0. Con el rename de Abismo → Sala Grande (que ahora tiene piso sólido
-    // continuo) este sistema ya no se usa. Lo dejo comentado por si se quiere reactivar para algo
-    // similar en el futuro (ej. puentes opcionales en Abismo Verdadero / tipo 9).
-    // [Tooltip("Probabilidad de que el abismo genere un puente (0 a 1)")]
-    // [Range(0f, 1f)]
-    // public float probabilidadPuenteAbismo = 0.5f;
 
     [Header("Jugador y Spawn")]
     [Tooltip("ON = el jugador arranca siempre en una vivienda (sala tipo 1, en una celda de paso del 3x3 — nunca esquinas con secciones ni la central con estructura). OFF = spawn aleatorio: cualquier vivienda O pasillo. En AMBOS modos los cuarteles de centinelas quedan excluidos — nunca arrancás en la sala de los vigías.")]
@@ -290,10 +281,12 @@ public class WorldGenerator : MonoBehaviour
     public bool spawnEnPozoVerticalDebug = false;
     [Tooltip("SOLO DEBUG. ON = arrancás en el centro de la SALA GRANDE / atrio (tipo 7) más cercana al origen. Igual que el de cuartel: ignora spawnEnVivienda y el guardado. Prioridad: cuartel > pozo vertical > sala grande.")]
     public bool spawnEnSalaGrandeDebug = false;
+    [Tooltip("SOLO DEBUG. ON = arrancás en la punta de una rama de NODO COLGANTE (pasarelas dentro de la isla), en la isla más cercana al origen que tenga uno. Prioridad: cuartel > pozo vertical > sala grande > nodo.")]
+    public bool spawnEnNodoDebug = false;
     [Tooltip("Solo con los Spawn ... Debug (cuartel, pozo vertical, sala grande). Techo (en macro chunks) de la búsqueda desde el origen del WorldGenerator. 1 macro chunk = 100m: si no encuentra ninguno, subilo.")]
     public int radioBusquedaCuartelDebugMacros = 15;
 
-    private bool AlgunSpawnDebug => spawnEnCuartelDebug || spawnEnPozoVerticalDebug || spawnEnSalaGrandeDebug;
+    private bool AlgunSpawnDebug => spawnEnCuartelDebug || spawnEnPozoVerticalDebug || spawnEnSalaGrandeDebug || spawnEnNodoDebug;
     [Tooltip("Calculada por DefinirPuntoDeSpawn a partir de lugarDeSpawn. Aleatoria por semilla (respeta usarSemillaAleatoria).")]
     public Vector3 posicionSpawn = new Vector3(-58.6f, 21.4f, 170.3f);
     public Transform jugador;
@@ -395,6 +388,9 @@ public class WorldGenerator : MonoBehaviour
     // Ese enlace se talla SIEMPRE (EnlaceForzado), así la conexión deja de depender de que los
     // tipos de pasillo sorteados justo apunten uno hacia el otro.
     private readonly Dictionary<Vector3Int, Vector3Int> padreEnIsla = new Dictionary<Vector3Int, Vector3Int>();
+    private readonly Dictionary<Vector3Int, List<NodoIsla>> cacheNodosIsla = new Dictionary<Vector3Int, List<NodoIsla>>();
+    private readonly Dictionary<Vector3Int, string> diagPuentesIsla = new Dictionary<Vector3Int, string>();
+    public string DiagnosticoPuentesIsla(Vector3Int region) => diagPuentesIsla.TryGetValue(region, out string s) ? s : "";
     // Región → ¿su isla es una Sala Colosal? Cacheado aparte porque CentroIsla lo consulta, y
     // CentroIsla está en el camino caliente de EnIsla/tipado: sin caché, cada llamada pagaría un
     // Random.InitState extra en TODO el mundo, haya salas colosales o no.
@@ -443,6 +439,13 @@ public class WorldGenerator : MonoBehaviour
     [Range(0f, 1f)]
     public float probabilidadTechoAltoPasillo = 0.5f;
 
+    [Header("Rincones: puntos de interés en los sacados del pasillo")]
+    [Tooltip("Escenas para los NICHOS que dejan los ensanches del pasillo (una celda al costado, abierta al pasillo): un taller, un puesto de guardia, un altar, un depósito... Se elige una al azar por semilla.\n\nARMADO DEL PREFAB: pivote en el PISO, al centro de la celda (20x20 m). Su eje Z azul (forward) apunta al PASILLO (el lado abierto); la espalda va contra la pared del fondo. Puede traer PuntoSpawnItem / ItemSpawner adentro para que cada rincón salga distinto.\n\nVacío = los nichos quedan pelados, como antes.")]
+    public GameObject[] prefabsRinconPasillo;
+    [Tooltip("Probabilidad de que un nicho tenga escena. Con 1 todos; más bajo deja algunos vacíos para que los que tienen algo se noten.")]
+    [Range(0f, 1f)]
+    public float probabilidadRinconPasillo = 0.7f;
+
     [Header("Salas Colosales (una isla entera = UNA sola sala)")]
     [Range(0f, 1f)]
     [Tooltip("Probabilidad de que una isla, en vez de ser un enjambre de pasillos/salas, sea UNA sala colosal: todo el volumen de la isla vaciado en un único espacio. Con radioIslaChunks=2 y cellSize=20 son ~460m de lado y de alto. La isla del spawn NUNCA es colosal.")]
@@ -452,8 +455,6 @@ public class WorldGenerator : MonoBehaviour
     public int grosorCascaraColosal = 1;
     [Tooltip("Generar los pilares gigantes (los mismos de Sala Grande) dentro de la sala colosal. Forman columnas continuas cada 100m — dan escala, pero son muchos objetos. Apagalo si te come performance.")]
     public bool pilaresEnSalaColosal = true;
-    [Tooltip("En el casco (la cara EXTERNA de la cáscara: paredes, panza y coronación) poner siempre la piel exterior, ignorando probabilidadParedExterior/PisoExterior/TechoExterior. Con los valores por defecto (0.18 y 0.5) el casco saldría parchado, con agujeros por donde se ve la cara de atrás. Apagalo si querés un casco deliberadamente incompleto/en ruinas.")]
-    public bool cascoColosalSiempreConPielExterior = true;
     [Tooltip("Relieve tipo tetris en la sala colosal: bloques macizos que salen hacia adentro desde el techo y las paredes, cada uno con su profundidad. El piso y la franja de abajo de las paredes (por donde entran los puentes) no se tocan. Determinista por semilla.")]
     public bool relieveColosal = true;
     [Tooltip("Tamaño (en celdas) de cada bloque del relieve. 3 = bloques de 60 m. Más grande = piezas más gruesas y menos cantidad.")]
@@ -500,6 +501,34 @@ public class WorldGenerator : MonoBehaviour
     public float costoEscalera = 1f;
     [Tooltip("Agrega una segunda subida separada de la primera, que se une a la red arriba.")]
     public bool segundaSubidaComunidad = false;
+
+    [Header("Nodos Colgantes: pasarelas dentro de la Isla (ETAPA 1: solo dibujo)")]
+    [Tooltip("Nodos colgantes: un punto en el AIRE de la isla del que salen pasarelas hacia distintas partes de la misma isla. Son un ATAJO, nunca el único camino. Por ahora solo se dibujan (Dibujar Puentes Isla), no se genera geometría.")]
+    public bool puentesDentroDeIsla = true;
+    [Tooltip("Dibuja en el Game los nodos de la isla donde estás: cubo amarillo = centro del nodo; verde = rama al mismo nivel; naranjo = tramo a 45°; celeste = bajada vertical del zigzag; rojo = rama rota; cubo blanco = punta de llegada.")]
+    public bool dibujarPuentesIsla = true;
+    [Tooltip("Cuántos nodos colgantes por isla (mín, máx). Si no hay tantos lugares buenos, salen menos.")]
+    public Vector2Int nodosPorIsla = new Vector2Int(1, 3);
+    [Tooltip("Mínimo de ramas COMPLETAS (que llegan a un pasillo) para que el nodo exista. Con menos no se podría usar para cruzar.")]
+    [Range(1, 4)]
+    public int minRamasNodo = 2;
+    [Tooltip("Probabilidad de que hacia donde no se llega a nada quede igual el arranque de una pasarela, cortada en el aire (se cayó, quedó a medio hacer).")]
+    [Range(0f, 1f)]
+    public float probabilidadRamaRota = 0.35f;
+    [Tooltip("Largo de cada rama en celdas, en horizontal (mín, máx). Con cellSize 20: 2 = 40 m.")]
+    public Vector2Int largoPuenteCeldas = new Vector2Int(2, 12);
+    [Tooltip("Solo vale la pena si caminar entre dos puntas del nodo por los pasillos es al menos esto veces más largo que cruzar por el nodo. Más alto = menos nodos, solo los atajos de verdad.")]
+    [Min(1f)]
+    public float factorAtajoPuente = 2f;
+    [Tooltip("Cuántas celdas puede subir o bajar una rama hasta su punta. 0 = solo mismo nivel. Los niveles de pasillo están cada 5 celdas: con 5 ya llega al nivel de arriba o de abajo.")]
+    [Range(0, 5)]
+    public int desnivelMaxPuenteCeldas = 5;
+    [Tooltip("Cuando una rama sube o baja: probabilidad de hacerlo en ZIGZAG (bajada vertical + tramo plano, por escalones). El resto va en rampa a 45° (1 celda de avance por cada celda de altura).")]
+    [Range(0f, 1f)]
+    public float probabilidadZigzag = 0.5f;
+    [Tooltip("Cuántas celdas SEGUIDAS de pasillo puede atravesar una rama en su camino. 1 = solo cruzar un pasillo de lado a lado o cortar una esquina (ahí después va la pasarela en vez de esa pared). Más alto = puede correr a lo largo de un pasillo. 0 = nunca atraviesa nada.")]
+    [Range(0, 5)]
+    public int maxCeldasPasilloAtravesadas = 1;
 
     [Header("Habitantes con Rutina (gente que vive en la vivienda)")]
     [Tooltip("Prefabs de las personas que viven en cada vivienda y caminan por su planta baja. Cada prefab necesita el componente HabitanteRutina (ahí se ajustan velocidad, paradas y tiempos). Se elige uno por persona, determinista por semilla. Vacío = sistema apagado.")]
@@ -593,6 +622,7 @@ public class WorldGenerator : MonoBehaviour
     {
         // Dibujante de los puntos de andamio: se agrega solo, se prende/apaga con dibujarPuntosAndamio.
         if (GetComponent<DebugAndamiosComunidad>() == null) gameObject.AddComponent<DebugAndamiosComunidad>();
+        if (GetComponent<DebugPuentesIsla>() == null) gameObject.AddComponent<DebugPuentesIsla>();
 
         // El toggle de debug manda sobre el guardado: si no, cargar la partida te devolvía a donde
         // estabas y el spawn en cuartel nunca llegaba a calcularse.
@@ -632,6 +662,8 @@ public class WorldGenerator : MonoBehaviour
         cacheCierre.Clear();
         cacheIslaConectada.Clear();
         padreEnIsla.Clear();
+        cacheNodosIsla.Clear();
+        diagPuentesIsla.Clear();
         cacheIslaColosal.Clear();
         cacheIslaSinViviendas.Clear();
         cacheCuartelIsla.Clear();
@@ -983,6 +1015,17 @@ public class WorldGenerator : MonoBehaviour
             Debug.LogWarning($"[WorldGenerator] 'Spawn En Sala Grande Debug' activo pero no hay ninguna sala grande dentro de {radioBusquedaCuartelDebugMacros} macro chunks del origen — spawn normal. Subí el radio o cambiá de semilla.");
         }
 
+        if (spawnEnNodoDebug)
+        {
+            if (TryEncontrarCeldaJuntoANodo(out celdaSpawn))
+            {
+                FijarSpawnDebug("PUNTA DE NODO COLGANTE", "Spawn En Nodo Debug");
+                Random.state = prev;
+                return;
+            }
+            Debug.LogWarning($"[WorldGenerator] 'Spawn En Nodo Debug' activo pero no encontré ninguna isla con nodo colgante dentro de {radioBusquedaCuartelDebugMacros} macro chunks del origen — spawn normal.");
+        }
+
         bool encontrada;
         if (spawnEnVivienda)
         {
@@ -1031,7 +1074,31 @@ public class WorldGenerator : MonoBehaviour
         Random.state = prev;
     }
 
+    /// <summary>
+    /// Para el spawn de debug en nodo: la isla con nodo colgante más cercana al origen; se arranca
+    /// en la punta de una de sus ramas completas (el pasillo desde donde se ve el nodo).
+    /// </summary>
+    private bool TryEncontrarCeldaJuntoANodo(out Vector3Int celda)
+    {
+        celda = default;
+        int r = Mathf.Max(1, radioBusquedaCuartelDebugMacros);
+        var regiones = new HashSet<Vector3Int>();
+        for (int mx = -r; mx <= r; mx++)
+            for (int my = -2; my <= 2; my++)
+                for (int mz = -r; mz <= r; mz++)
+                    regiones.Add(RegionDeChunk(mx, my, mz));
+
+        var ordenadas = new List<Vector3Int>(regiones);
+        ordenadas.Sort((a, b) => a.sqrMagnitude.CompareTo(b.sqrMagnitude));
+        foreach (Vector3Int region in ordenadas)
+            foreach (NodoIsla nodo in NodosDeIsla(region))
+                foreach (RamaNodo rama in nodo.ramas)
+                    if (!rama.rota) { celda = rama.fin; return true; }
+        return false;
+    }
+
     /// <summary>posicionSpawn a partir de celdaSpawn (misma cuenta que el spawn normal) + aviso.</summary>
+
     private void FijarSpawnDebug(string lugar, string nombreToggle)
     {
         posicionSpawn = transform.position + new Vector3(
@@ -1231,6 +1298,8 @@ public class WorldGenerator : MonoBehaviour
         cacheCierre.Clear();
         cacheIslaConectada.Clear();
         padreEnIsla.Clear();
+        cacheNodosIsla.Clear();
+        diagPuentesIsla.Clear();
         cacheIslaColosal.Clear();
         cacheIslaSinViviendas.Clear();
         cacheCuartelIsla.Clear();
@@ -2369,6 +2438,12 @@ public class WorldGenerator : MonoBehaviour
         if (habitantesPorVivienda <= 0) return;
 
         var rng = new System.Random(semillaDelMundo ^ (macro.x * 40503) ^ (macro.y * 13931) ^ (macro.z * 91711));
+
+        // La misión de BUSCAR OTRA VIVIENDA ya no la da un NPC fijo en el centro: la tiene uno de
+        // los que pasean, elegido por semilla (hash aparte, así no cambia quién sale ni su rutina).
+        int hashElegido = semillaDelMundo ^ (macro.x * 7919) ^ (macro.y * 104729) ^ (macro.z * 1299709);
+        int elegidoMisionVivienda = (int)((uint)hashElegido % (uint)habitantesPorVivienda);
+
         for (int i = 0; i < habitantesPorVivienda; i++)
         {
             GameObject prefab = prefabsHabitantesRutina[rng.Next(prefabsHabitantesRutina.Length)];
@@ -2383,7 +2458,8 @@ public class WorldGenerator : MonoBehaviour
                 continue;
             }
             rutina.Inicializar(this, macro, i);
-            go.name = $"{prefab.name} · vivienda {macro} · #{i}";
+            if (i == elegidoMisionVivienda) rutina.AsignarMisionVivienda();
+            go.name = $"{prefab.name} · vivienda {macro} · #{i}{(i == elegidoMisionVivienda ? " · misión vivienda" : "")}";
             go.SetActive(false); // lo prende la burbuja junto con el resto de la celda
             RegistrarEnCelda(celdaCentral, go);
         }
@@ -2724,7 +2800,14 @@ public class WorldGenerator : MonoBehaviour
                     for (int d = 0; d < 4; d++)
                     {
                         Vector3Int n = c + dirs[d];
-                        if (!IsCellEmpty(n.x, n.y, n.z)) candidatos.Add((c, d)); // del otro lado hay pared
+                        if (IsCellEmpty(n.x, n.y, n.z)) continue; // del otro lado tiene que haber pared
+
+                        // NUNCA en una esquina: si a un costado (perpendicular a la pared) también
+                        // hay pared, la casa colgante se mete adentro de la estructura.
+                        Vector3Int ladoA = c + dirs[(d + 1) % 4], ladoB = c + dirs[(d + 3) % 4];
+                        if (!IsCellEmpty(ladoA.x, ladoA.y, ladoA.z) || !IsCellEmpty(ladoB.x, ladoB.y, ladoB.z)) continue;
+
+                        candidatos.Add((c, d));
                     }
                 }
 
@@ -3342,41 +3425,53 @@ public class WorldGenerator : MonoBehaviour
 
         foreach (PuntoSpawnItem punto in sinGrupo) ResolverPuntoSpawnItem(punto, celda);
 
-        HashSet<PuntoSpawnItem> evaluados = new HashSet<PuntoSpawnItem>();
-        HashSet<PuntoSpawnItem> exitosos = new HashSet<PuntoSpawnItem>();
-        foreach (List<PuntoSpawnItem> grupo in grupos.Values)
+        // Grupos excluyentes = LUGARES que se ocupan. Cada nombre de grupo es un espacio (ej. una
+        // esquina del palet) y un punto puede pedir varios separados por coma: la caja grande pide
+        // las 4 esquinas, el montón de tubos 2, el barril 1. Se evalúan TODOS los puntos con grupo
+        // juntos: primero los de mayor Prioridad (los grandes) y, entre iguales, en orden al azar
+        // (sacado del Random ya sembrado, así sigue siendo determinista por semilla). Un punto solo
+        // tira sus dados si TODOS sus lugares siguen libres; si spawnea, los ocupa. Si alguno ya está
+        // ocupado, se apaga sin tirar dados. Con un único grupo compartido se comporta como antes:
+        // el primero que spawnea se queda con el grupo.
+        List<PuntoSpawnItem> conGrupo = new List<PuntoSpawnItem>();
+        Dictionary<PuntoSpawnItem, List<string>> gruposDe = new Dictionary<PuntoSpawnItem, List<string>>();
+        foreach (KeyValuePair<string, List<PuntoSpawnItem>> par in grupos)
         {
-            grupo.Sort((a, b) => b.prioridad.CompareTo(a.prioridad)); // mayor prioridad primero
-            bool grupoResuelto = false;
-            foreach (PuntoSpawnItem punto in grupo)
+            foreach (PuntoSpawnItem p in par.Value)
             {
-                if (grupoResuelto)
+                if (!gruposDe.TryGetValue(p, out List<string> suyos))
                 {
-                    // Perdió el lugar: se apaga directo, NUNCA tira sus propios dados.
-                    punto.gameObject.SetActive(false);
-                    evaluados.Add(punto);
-                    continue;
+                    suyos = new List<string>();
+                    gruposDe[p] = suyos;
+                    conGrupo.Add(p);
                 }
+                suyos.Add(par.Key);
+            }
+        }
 
-                // Si este punto ya tuvo éxito en otro grupo anterior, este grupo también queda resuelto
-                if (exitosos.Contains(punto))
-                {
-                    grupoResuelto = true;
-                    continue;
-                }
+        Dictionary<PuntoSpawnItem, float> desempate = new Dictionary<PuntoSpawnItem, float>();
+        foreach (PuntoSpawnItem p in conGrupo) desempate[p] = Random.value;
+        conGrupo.Sort((a, b) => a.prioridad != b.prioridad
+            ? b.prioridad.CompareTo(a.prioridad)      // mayor prioridad primero
+            : desempate[a].CompareTo(desempate[b]));  // empate: al azar
 
-                // Si este punto ya fue evaluado en otro grupo anterior y falló (o fue desactivado), no re-evaluar
-                if (evaluados.Contains(punto) || !punto.gameObject.activeSelf)
-                {
-                    continue;
-                }
-
-                evaluados.Add(punto);
-                if (ResolverPuntoSpawnItem(punto, celda))
-                {
-                    grupoResuelto = true;
-                    exitosos.Add(punto);
-                }
+        HashSet<string> ocupados = new HashSet<string>();
+        foreach (PuntoSpawnItem punto in conGrupo)
+        {
+            bool libre = true;
+            foreach (string g in gruposDe[punto])
+            {
+                if (ocupados.Contains(g)) { libre = false; break; }
+            }
+            if (!libre)
+            {
+                // Su lugar ya lo tomó otro: se apaga directo, NUNCA tira sus propios dados.
+                punto.gameObject.SetActive(false);
+                continue;
+            }
+            if (ResolverPuntoSpawnItem(punto, celda))
+            {
+                foreach (string g in gruposDe[punto]) ocupados.Add(g);
             }
         }
     }
@@ -3867,11 +3962,25 @@ public class WorldGenerator : MonoBehaviour
     /// </summary>
     public void OnHablarConVivienda(Vector3Int macroChunk)
     {
-        if (registroViviendas.TryGetValue(macroChunk, out DatosVivienda miVivienda))
-        {
-            miVivienda.misionAceptada = true;
-        }
+        AceptarMisionVivienda(macroChunk);
+        EntregarConexionesHacia(macroChunk);
+    }
 
+    /// <summary>Aceptar la misión de ESTA vivienda (la de buscar a otra): leerla = aceptarla.</summary>
+    public void AceptarMisionVivienda(Vector3Int macroChunk)
+    {
+        if (registroViviendas.TryGetValue(macroChunk, out DatosVivienda miVivienda))
+            miVivienda.misionAceptada = true;
+    }
+
+    /// <summary>
+    /// Llegaste a esta vivienda: completa TODAS las misiones aceptadas que la estaban buscando.
+    /// Lo puede disparar cualquier habitante de la vivienda (no hace falta el que da la misión).
+    /// Devuelve true si conectó alguna.
+    /// </summary>
+    public bool EntregarConexionesHacia(Vector3Int macroChunk)
+    {
+        bool alguna = false;
         if (viviendaBuscadaPor.TryGetValue(macroChunk, out List<Vector3Int> buscadores))
         {
             foreach (Vector3Int origen in buscadores)
@@ -3881,9 +3990,11 @@ public class WorldGenerator : MonoBehaviour
                     && !datosOrigen.conectada)
                 {
                     ConectarViviendas(origen, macroChunk);
+                    alguna = true;
                 }
             }
         }
+        return alguna;
     }
 
     /// <summary>
@@ -4469,9 +4580,6 @@ public class WorldGenerator : MonoBehaviour
                 DireccionBalcon(x, y, z) == new Vector3Int(-1, 0, 0) ||
                 DireccionBalcon(x - 1, y, z) == new Vector3Int(1, 0, 0);
 
-            // Cara externa del casco de una Sala Colosal: interior y exterior van al revés.
-            bool cascoInvertidoX = CaraDeCascoColosalInvertida(celdaActualVacia, x, y, z, x - 1, y, z);
-
             if (prefabsPared.Length > 0 && !paredXSalteadaPorBalcon)
             {
                 Vector3 pos = origin + new Vector3(x * cellSize, y * cellSize + (cellSize / 2f), z * cellSize + (cellSize / 2f));
@@ -4479,7 +4587,6 @@ public class WorldGenerator : MonoBehaviour
                 GameObject prefab = prefabsPared[Random.Range(0, prefabsPared.Length)];
                 // La cara decorada mira hacia el interior (lado vacío) usando la normal de la cara.
                 Vector3 normalInterior = celdaActualVacia ? Vector3.right : Vector3.left;
-                if (cascoInvertidoX) normalInterior = -normalInterior;
                 GameObject go = Instantiate(prefab, pos, RotacionDesdeNormalInterior(normalInterior) * Quaternion.Euler(0, 180f, 0), transform);
                 ProcesarPuntosSpawnItemDePared(go, celda, pos, normalInterior);
                 go.SetActive(false); // Estará apagado hasta que lo active la Burbuja
@@ -4493,9 +4600,7 @@ public class WorldGenerator : MonoBehaviour
             {
                 Vector3 posBase = origin + new Vector3(x * cellSize, y * cellSize + (cellSize / 2f), z * cellSize + (cellSize / 2f));
                 Vector3 dirExterior = celdaActualVacia ? Vector3.left : Vector3.right;
-                if (cascoInvertidoX) dirExterior = -dirExterior;
-                InstanciarParedExterior(celda, posBase, dirExterior, x, y, z, 0, tipo,
-                                        cascoInvertidoX && cascoColosalSiempreConPielExterior);
+                InstanciarParedExterior(celda, posBase, dirExterior, x, y, z, 0, tipo);
             }
 
             // Aristas continuas en pasillo Z (cara X) — sobre la pared exterior
@@ -4539,9 +4644,6 @@ public class WorldGenerator : MonoBehaviour
                 DireccionBalcon(x, y, z - 1) == new Vector3Int(0, 0, 1) ||
                 (tipo == 5 && (lz == 2 || lz == 3) && (lx == 1 || lx == 3));
 
-            // Cara externa del casco de una Sala Colosal: interior y exterior van al revés.
-            bool cascoInvertidoZ = CaraDeCascoColosalInvertida(celdaActualVacia, x, y, z, x, y, z - 1);
-
             if (prefabsPared.Length > 0 && !paredZSalteadaPorBalcon)
             {
                 Vector3 pos = origin + new Vector3(x * cellSize + (cellSize / 2f), y * cellSize + (cellSize / 2f), z * cellSize);
@@ -4549,7 +4651,6 @@ public class WorldGenerator : MonoBehaviour
                 GameObject prefab = prefabsPared[Random.Range(0, prefabsPared.Length)];
                 // La cara decorada mira hacia el lado vacío.
                 Vector3 normalInterior = celdaActualVacia ? Vector3.forward : Vector3.back;
-                if (cascoInvertidoZ) normalInterior = -normalInterior;
                 GameObject go = Instantiate(prefab, pos, RotacionDesdeNormalInterior(normalInterior) * Quaternion.Euler(0, 180f, 0), transform);
                 ProcesarPuntosSpawnItemDePared(go, celda, pos, normalInterior);
                 go.SetActive(false);
@@ -4563,9 +4664,7 @@ public class WorldGenerator : MonoBehaviour
             {
                 Vector3 posBase = origin + new Vector3(x * cellSize + (cellSize / 2f), y * cellSize + (cellSize / 2f), z * cellSize);
                 Vector3 dirExterior = celdaActualVacia ? Vector3.back : Vector3.forward;
-                if (cascoInvertidoZ) dirExterior = -dirExterior;
-                InstanciarParedExterior(celda, posBase, dirExterior, x, y, z, 1, tipo,
-                                        cascoInvertidoZ && cascoColosalSiempreConPielExterior);
+                InstanciarParedExterior(celda, posBase, dirExterior, x, y, z, 1, tipo);
             }
 
             // Aristas continuas en pasillo X (cara Z) — sobre la pared exterior
@@ -4603,11 +4702,6 @@ public class WorldGenerator : MonoBehaviour
         // solo las estructuras llevan sus propias superficies, NADA se genera hacia el vacío.
         if (celdaActualVacia != celdaAbajoVacia && !CaraDaAlVacio(celdaActualVacia, x, y, z, x, y - 1, z))
         {
-            // Cara externa del casco de una Sala Colosal (panza o coronación): igual que en las
-            // paredes, acá el lado vacío es el VACÍO DEL MUNDO, no un interior — se invierte a qué
-            // lado mira la cara decorada y de qué lado va la piel exterior.
-            bool cascoInvertidoY = CaraDeCascoColosalInvertida(celdaActualVacia, x, y, z, x, y - 1, z);
-
             if (prefabsPiso.Length > 0)
             {
                 Vector3 pos = origin + new Vector3(x * cellSize + (cellSize / 2f), y * cellSize, z * cellSize + (cellSize / 2f));
@@ -4617,7 +4711,6 @@ public class WorldGenerator : MonoBehaviour
 
                 // Si la celda actual es sólida y la de abajo es vacía, actúa como techo
                 bool caraDecoradaAbajo = !celdaActualVacia && celdaAbajoVacia;
-                if (cascoInvertidoY) caraDecoradaAbajo = !caraDecoradaAbajo;
                 if (caraDecoradaAbajo)
                 {
                     // Rotar 180 grados en el eje X local para que la cara decorada mire hacia abajo (el pasillo)
@@ -4630,18 +4723,7 @@ public class WorldGenerator : MonoBehaviour
             }
 
             Vector3 posBasePiel = origin + new Vector3(x * cellSize + (cellSize / 2f), y * cellSize, z * cellSize + (cellSize / 2f));
-            if (cascoInvertidoY)
-            {
-                // El vacío está de un solo lado: si cae ABAJO esta cara es la PANZA del casco
-                // (piel de piso exterior, que se desplaza hacia abajo); si cae arriba es la
-                // CORONACIÓN (piel de techo exterior, que se desplaza hacia arriba). En ambos
-                // casos el offset de la piel sale solo hacia afuera.
-                if (celdaAbajoVacia)
-                    InstanciarPisoExterior(celda, posBasePiel, x, y, z, cascoColosalSiempreConPielExterior);
-                else
-                    InstanciarTechoExterior(celda, posBasePiel, x, y, z, cascoColosalSiempreConPielExterior);
-            }
-            else if (celdaActualVacia)
+            if (celdaActualVacia)
             {
                 InstanciarPisoExterior(celda, posBasePiel, x, y, z);
             }
@@ -4650,11 +4732,8 @@ public class WorldGenerator : MonoBehaviour
         // 3b. TECHO EXTERIOR: cuando esta celda es pasillo (vacía) y la de arriba es sólida (hay techo encima),
         // generar la cara exterior del techo (visible desde el cielo / por encima de la mega-estructura).
         // Modo islas: si esta celda vacía es VOID (tipo 9), nada — el vacío no recibe superficies.
-        // (Si esta cara es la PANZA de un casco colosal, el bloque de arriba ya le puso su piel
-        // mirando al vacío — sin esta guarda se duplicaría la geometría en el mismo plano.)
         if (celdaActualVacia && !IsCellEmpty(x, y + 1, z)
-            && !CaraDaAlVacio(true, x, y, z, x, y + 1, z)
-            && !CaraDeCascoColosalInvertida(true, x, y, z, x, y + 1, z))
+            && !CaraDaAlVacio(true, x, y, z, x, y + 1, z))
         {
             Vector3 posBase = origin + new Vector3(x * cellSize + (cellSize / 2f), (y + 1) * cellSize, z * cellSize + (cellSize / 2f));
             InstanciarTechoExterior(celda, posBase, x, y, z);
@@ -4692,6 +4771,9 @@ public class WorldGenerator : MonoBehaviour
 
         // 5.6 TUBERÍAS MODULARES (kit por conectores; probabilidadTuberia = 0 las apaga)
         IntentarGenerarTuberiaModular(celda, x, y, z, origin);
+
+        // 5.7 RINCONES: escena en los nichos que dejan los ensanches del pasillo
+        IntentarGenerarRinconPasillo(celda, tipo, mx, my, mz, lx, ly, lz);
 
         // 6. CIERRES DE PASILLOS (puertas en cambios de sección; probabilidadCierre = 0 las apaga)
         IntentarGenerarCierrePasillo(celda, x, y, z, tipo, lx, ly, lz, origin);
@@ -4812,6 +4894,50 @@ public class WorldGenerator : MonoBehaviour
     /// verticales en los cantos laterales, reusando los mismos prefabs y convenciones (yaw por
     /// esquina, offsets) del resto del sistema de aristas exteriores.
     /// </summary>
+    /// <summary>
+    /// Nicho = celda de ENSANCHE del pasillo (tallada al costado del tubo, a la altura del piso):
+    /// tiene pared al fondo y a los lados, y se abre al pasillo. Ahí va una escena de
+    /// prefabsRinconPasillo, mirando al pasillo, para que se note que ese espacio se usaba para algo.
+    /// Determinista por semilla + celda.
+    /// </summary>
+    private void IntentarGenerarRinconPasillo(Vector3Int celda, int tipo, int mx, int my, int mz, int lx, int ly, int lz)
+    {
+        if (prefabsRinconPasillo == null || prefabsRinconPasillo.Length == 0) return;
+        if (ly != 1 || !EsTipoPasilloConSacados(tipo)) return;
+        if (PasilloBaseHueco(tipo, lx, lz)) return;                     // es el tubo, no el nicho
+        if (!EsSacadoPasillo(tipo, mx, my, mz, lx, ly, lz)) return;
+
+        // Hacia dónde está el pasillo: el vecino lateral que es parte del tubo.
+        Vector2Int[] dirs = { new Vector2Int(0, 1), new Vector2Int(0, -1), new Vector2Int(1, 0), new Vector2Int(-1, 0) };
+        Vector2Int haciaPasillo = Vector2Int.zero;
+        foreach (Vector2Int d in dirs)
+        {
+            int nx = lx + d.x, nz = lz + d.y;
+            if (nx >= 0 && nx < macroSize && nz >= 0 && nz < macroSize && PasilloBaseHueco(tipo, nx, nz)) { haciaPasillo = d; break; }
+        }
+        if (haciaPasillo == Vector2Int.zero) return;
+
+        int hash = semillaDelMundo ^ (celda.x * 73856093) ^ (celda.y * 19349663) ^ (celda.z * 83492791) ^ 0x51C0;
+        var rng = new System.Random(hash);
+        if (rng.NextDouble() >= probabilidadRinconPasillo) return;
+        GameObject prefab = prefabsRinconPasillo[rng.Next(prefabsRinconPasillo.Length)];
+        if (prefab == null) return;
+
+        Vector3 pos = CeldaACentroMundoPiso(celda);
+        Quaternion rot = Quaternion.LookRotation(new Vector3(haciaPasillo.x, 0f, haciaPasillo.y), Vector3.up);
+        GameObject go = Instantiate(prefab, pos, rot, transform);
+        go.name = $"{prefab.name} · rincón {celda}";
+
+        // Los PuntoSpawnItem de adentro necesitan el Random ya sembrado (mismo patrón que el resto).
+        Random.State prev = Random.state;
+        Random.InitState(hash);
+        ProcesarPuntosSpawnItem(go, celda);
+        Random.state = prev;
+
+        go.SetActive(false); // lo prende la burbuja con el resto de la celda
+        RegistrarEnCelda(celda, go);
+    }
+
     private void IntentarGenerarMarcoTerminoPasillo(Vector3Int celda, int x, int y, int z, Vector3 origin)
     {
         if (!EsPasilloInteractuable(x, y, z)) return;
@@ -5221,7 +5347,7 @@ public class WorldGenerator : MonoBehaviour
                     if (spawnZ || spawnX)
                     {
                         // CARRILES: se piden los que NO estén reclamados por la tubería. Antes las
-                        // dos luces iban fijas en ±luzTechoOffset y la tubería por el centro — con
+                        // dos luces iban fijas a los costados y la tubería por el centro — con
                         // modelos anchos se tocaban, que es el bug que originó todo esto.
                         bool[] ocupados = CarrilesOcupadosTecho(x, y, z);
                         List<int> libres = new List<int>();
@@ -5252,6 +5378,16 @@ public class WorldGenerator : MonoBehaviour
 
                             GameObject luz = Instantiate(prefabLuzTecho, posLuz, Quaternion.Euler(0, yawBase, 0), transform);
                             luz.name = prefabLuzTecho.name + "_carril" + libres[i] + sufijoEje;
+
+                            // posLuz es solo el punto de partida: al activarse la celda, la luz busca
+                            // el techo REAL con un raycast (desde la mitad del pasillo hacia arriba) y
+                            // se cuelga de ahí por la punta de arriba de su modelo.
+                            LuzPegadaAlTecho pegar = luz.GetComponent<LuzPegadaAlTecho>();
+                            if (pegar == null) pegar = luz.AddComponent<LuzPegadaAlTecho>();
+                            pegar.alturaDesde = origin.y + y * cellSize + cellSize * 0.5f;
+                            pegar.alturaHasta = posLuz.y + 0.6f;
+                            pegar.capasTecho = capasTechoLuces;
+
                             luz.SetActive(false);
                             RegistrarEnCelda(celda, luz);
                         }
@@ -7786,15 +7922,8 @@ public class WorldGenerator : MonoBehaviour
 
     private bool CaraDaAlVacio(bool actualVacia, int x, int y, int z, int nx, int ny, int nz)
     {
-        // EXCEPCIÓN: la cáscara de una Sala Colosal sí se recubre contra el vacío. Es el casco de
-        // la nave y tiene que verse desde afuera — sin esto la isla entera sería una caja
-        // invisible, porque la geometría solo nace en los bordes sólido↔vacío y todos los de
-        // afuera quedarían saltados. El lado SÓLIDO de la cara es el de la cáscara.
-        int sx = actualVacia ? nx : x;
-        int sy = actualVacia ? ny : y;
-        int sz = actualVacia ? nz : z;
-        if (CeldaEnIslaColosal(sx, sy, sz)) return false;
-
+        // La sala colosal NO tiene casco: hacia el vacío del mundo no se genera nada, igual que
+        // cualquier otra estructura (se sacó a pedido; era la "muralla gigante" de afuera).
         int ex = actualVacia ? x : nx;
         int ey = actualVacia ? y : ny;
         int ez = actualVacia ? z : nz;
@@ -7802,6 +7931,342 @@ public class WorldGenerator : MonoBehaviour
             Mathf.FloorToInt((float)ex / macroSize),
             Mathf.FloorToInt((float)ey / macroSize),
             Mathf.FloorToInt((float)ez / macroSize)) == 9;
+    }
+
+    // ===================== NODOS COLGANTES (PASARELAS DENTRO DE LA ISLA) =====================
+
+    /// <summary>Una rama del nodo: de su centro a una celda pisable de la isla (o cortada a medio camino).</summary>
+    public struct RamaNodo
+    {
+        public Vector3Int fin;      // celda de llegada (pisable) o, si está rota, la última celda de la rama
+        public Vector3Int dir;      // dirección lateral desde el nodo
+        public int largo;           // celdas en horizontal desde el nodo
+        public bool rota;           // true = se corta en el aire (los años, se cayó...)
+        public bool zigzag;         // desnivel en escalones (vertical + plano) en vez de rampa a 45°
+    }
+
+    /// <summary>
+    /// Un nodo colgante: un punto en el AIRE de la isla del que salen pasarelas hacia distintas
+    /// partes de la misma isla. Es un atajo: siempre tiene al menos `minRamasNodo` ramas completas
+    /// que llegan a chunks distintos, así que se puede usar de verdad. Las ramas rotas son extra.
+    /// </summary>
+    public class NodoIsla
+    {
+        public Vector3Int centro;
+        public List<RamaNodo> ramas = new List<RamaNodo>();
+        public int completas;
+        public int caminoCeldas;    // lo que costaría unir sus puntas caminando (el mejor par)
+    }
+
+    /// <summary>Región (isla) que contiene una posición de mundo.</summary>
+    public Vector3Int RegionDeMundo(Vector3 pos)
+    {
+        Vector3Int m = MundoAMacroChunk(pos);
+        return RegionDeChunk(m.x, m.y, m.z);
+    }
+
+    private int TipoChunkDeCelda(Vector3Int c)
+        => ObtenerTipoMacroChunk(Mathf.FloorToInt((float)c.x / macroSize),
+                                 Mathf.FloorToInt((float)c.y / macroSize),
+                                 Mathf.FloorToInt((float)c.z / macroSize));
+
+    /// <summary>Celda hueca de una estructura, con piso debajo: un lugar donde se puede pararse.</summary>
+    private bool EsCeldaPisable(Vector3Int c)
+    {
+        int t = TipoChunkDeCelda(c);
+        if (t == 9 || t == 10) return false;
+        return IsCellEmpty(c.x, c.y, c.z) && !IsCellEmpty(c.x, c.y - 1, c.z);
+    }
+
+    /// <summary>
+    /// Distancia aproximada (en chunks) entre dos chunks caminando por la isla: sube por el árbol
+    /// del BFS (padreEnIsla) hasta la columna-pozo y, si llegan a niveles distintos de la columna,
+    /// suma la subida por el pozo. Cota por arriba del camino real: alcanza para decidir si el
+    /// nodo es un atajo.
+    /// </summary>
+    private int DistanciaEnIslaChunks(Vector3Int a, Vector3Int b)
+    {
+        var distA = new Dictionary<Vector3Int, int>();
+        Vector3Int c = a; int d = 0;
+        distA[c] = 0;
+        while (padreEnIsla.TryGetValue(c, out Vector3Int p) && d < 400) { c = p; d++; distA[c] = d; }
+        Vector3Int raizA = c; int dRaizA = d;
+
+        c = b; d = 0;
+        while (true)
+        {
+            if (distA.TryGetValue(c, out int da)) return da + d;
+            if (!padreEnIsla.TryGetValue(c, out Vector3Int p) || d >= 400) break;
+            c = p; d++;
+        }
+        return dRaizA + d + Mathf.Abs(raizA.y - c.y);
+    }
+
+    private static readonly Vector3Int[] DirsLaterales = { new Vector3Int(1, 0, 0), new Vector3Int(-1, 0, 0), new Vector3Int(0, 0, 1), new Vector3Int(0, 0, -1) };
+
+    /// <summary>Por qué la isla tiene los nodos que tiene (contadores del último cálculo).</summary>
+
+    /// <summary>
+    /// Nodos colgantes de la isla (determinista por semilla, cacheado). Reglas:
+    ///  · El centro es una celda de AIRE de la isla (chunk vacío, tipo 9) a altura de pasillo.
+    ///  · De ahí sale una rama recta por cada dirección lateral; llega a la primera celda pisable
+    ///    de una estructura de la isla (a la misma altura o hasta desnivelMaxPuenteCeldas
+    ///    arriba/abajo: el tramo final puede ir en diagonal o vertical). Si en el camino choca con
+    ///    el interior de algo, esa rama no existe.
+    ///  · Hacen falta al menos minRamasNodo ramas completas, a chunks distintos, y que sea un
+    ///    ATAJO (caminar entre dos de sus puntas cuesta factorAtajoPuente veces más que cruzar).
+    ///  · Las direcciones que no llegan a nada pueden quedar como rama ROTA (probabilidadRamaRota).
+    ///  · Cupo por isla (nodosPorIsla), separados entre sí, sin compartir puntas.
+    /// </summary>
+    public List<NodoIsla> NodosDeIsla(Vector3Int region)
+    {
+        if (cacheNodosIsla.TryGetValue(region, out List<NodoIsla> lista)) return lista;
+        lista = new List<NodoIsla>();
+        cacheNodosIsla[region] = lista;
+        if (!puentesDentroDeIsla) { diagPuentesIsla[region] = "Puentes Dentro De Isla apagado"; return lista; }
+
+        Vector3Int centroIsla = CentroIsla(region.x, region.y, region.z, out int radio, out int radioY, out _);
+        if (EsIslaColosalDeChunk(centroIsla.x, centroIsla.y, centroIsla.z)) { diagPuentesIsla[region] = "isla colosal: sin nodos"; return lista; }
+
+        HashSet<Vector3Int> set = ChunksConectadosDeIsla(region);
+        int s = macroSize;
+        int largoMin = Mathf.Max(1, Mathf.Min(largoPuenteCeldas.x, largoPuenteCeldas.y));
+        int largoMax = Mathf.Max(largoMin, Mathf.Max(largoPuenteCeldas.x, largoPuenteCeldas.y));
+        int semilla = semillaDelMundo ^ (region.x * 92821) ^ (region.y * 68917) ^ (region.z * 34159);
+
+        int nCentros = 0, nPocasRamas = 0, nMismoChunk = 0, nNoAtajo = 0;
+        var candidatos = new List<NodoIsla>();
+
+        // Todo el volumen de la isla (más un chunk de margen arriba/abajo no hace falta: el aire
+        // de la isla está DENTRO de su caja).
+        for (int mx = centroIsla.x - radio; mx <= centroIsla.x + radio; mx++)
+            for (int my = centroIsla.y - radioY; my <= centroIsla.y + radioY; my++)
+                for (int mz = centroIsla.z - radio; mz <= centroIsla.z + radio; mz++)
+                {
+                    if (!EnIsla(mx, my, mz)) continue;
+                    if (ObtenerTipoMacroChunk(mx, my, mz) != 9) continue; // solo aire de la isla
+
+                    // Centros a altura de pasillo (ly = 1), en el núcleo del chunk (no en el borde,
+                    // así el nodo queda despegado de las estructuras vecinas).
+                    for (int lx = 1; lx < s - 1; lx++)
+                        for (int lz = 1; lz < s - 1; lz++)
+                        {
+                            Vector3Int c = new Vector3Int(mx * s + lx, my * s + 1, mz * s + lz);
+                            nCentros++;
+                            NodoIsla nodo = ArmarNodo(c, set, largoMin, largoMax, semilla);
+                            if (nodo == null) { nPocasRamas++; continue; }
+                            if (nodo.caminoCeldas < 0) { nMismoChunk++; continue; }
+
+                            // ¿Es atajo? El mejor par de puntas: lo que cuesta caminar vs. cruzar.
+                            if (nodo.caminoCeldas == 0) { nNoAtajo++; continue; }
+                            candidatos.Add(nodo);
+                        }
+                }
+
+        // Mejores primero: más ramas completas; a igualdad, orden por hash (determinista).
+        candidatos.Sort((p, q) =>
+        {
+            int cmp = q.completas.CompareTo(p.completas);
+            return cmp != 0 ? cmp : HashCelda(p.centro, semilla).CompareTo(HashCelda(q.centro, semilla));
+        });
+
+        var rng = new System.Random(semilla);
+        int cupoMin = Mathf.Max(0, Mathf.Min(nodosPorIsla.x, nodosPorIsla.y));
+        int cupoMax = Mathf.Max(cupoMin, Mathf.Max(nodosPorIsla.x, nodosPorIsla.y));
+        int cupo = rng.Next(cupoMin, cupoMax + 1);
+
+        var puntasUsadas = new HashSet<Vector3Int>();
+        foreach (NodoIsla n in candidatos)
+        {
+            if (lista.Count >= cupo) break;
+            bool cerca = false;
+            foreach (NodoIsla ya in lista)
+                if (Mathf.Abs(ya.centro.x - n.centro.x) + Mathf.Abs(ya.centro.y - n.centro.y) + Mathf.Abs(ya.centro.z - n.centro.z) < s) { cerca = true; break; }
+            if (cerca) continue;
+
+            bool compartida = false;
+            foreach (RamaNodo r in n.ramas) if (!r.rota && puntasUsadas.Contains(r.fin)) { compartida = true; break; }
+            if (compartida) continue;
+
+            foreach (RamaNodo r in n.ramas) if (!r.rota) puntasUsadas.Add(r.fin);
+            lista.Add(n);
+        }
+
+        diagPuentesIsla[region] = $"radio XZ {radio}, Y {radioY} · chunks {set.Count} · centros probados {nCentros} · con menos de {minRamasNodo} ramas {nPocasRamas} · todas al mismo chunk {nMismoChunk} · no son atajo {nNoAtajo} · candidatos {candidatos.Count} · cupo {cupo}";
+        return lista;
+    }
+
+    /// <summary>
+    /// Arma el nodo con centro en `c`: una rama por dirección lateral. Devuelve null si no junta
+    /// minRamasNodo ramas completas. En `caminoCeldas` deja: -1 si todas las puntas caen en el
+    /// mismo chunk, 0 si ningún par es atajo, o el mejor camino a pie (en celdas) si sí lo es.
+    /// </summary>
+    private NodoIsla ArmarNodo(Vector3Int c, HashSet<Vector3Int> set, int largoMin, int largoMax, int semilla)
+    {
+        var nodo = new NodoIsla { centro = c };
+        var huecas = new List<Vector3Int>(); // direcciones sin llegada, candidatas a rama rota
+        var chunksUsados = new HashSet<Vector3Int>();
+        foreach (Vector3Int d in DirsLaterales)
+        {
+            // La rama puede pasar de largo un pasillo: toma la primera punta que cae en un chunk
+            // que ninguna otra rama de este nodo usa todavía.
+            List<(Vector3Int fin, int largo)> puntas = PuntasPosiblesRama(c, d, set, largoMax, out int avance);
+            bool puesta = false;
+            foreach (var (fin, largo) in puntas)
+            {
+                if (largo < largoMin) continue;
+                Vector3Int ch = CeldaAMacroChunk(fin);
+                if (chunksUsados.Contains(ch)) continue;
+                bool zigzag = (HashCelda(c + d * 13, semilla) & 0xFFFF) / 65535f < probabilidadZigzag;
+                var rama = new RamaNodo { fin = fin, dir = d, largo = largo, rota = false, zigzag = zigzag };
+                if (!RecorridoRamaValido(c, rama)) continue;
+                chunksUsados.Add(ch);
+                nodo.ramas.Add(rama);
+                puesta = true;
+                break;
+            }
+            if (!puesta && avance > 1) huecas.Add(d);
+        }
+
+        nodo.completas = nodo.ramas.Count;
+        if (nodo.completas < Mathf.Max(1, minRamasNodo)) return null;
+
+        // Atajo: el mejor par de puntas en chunks distintos.
+        int mejor = -1;
+        for (int i = 0; i < nodo.ramas.Count; i++)
+            for (int j = i + 1; j < nodo.ramas.Count; j++)
+            {
+                Vector3Int chA = CeldaAMacroChunk(nodo.ramas[i].fin), chB = CeldaAMacroChunk(nodo.ramas[j].fin);
+                if (chA == chB) continue;
+                int camino = DistanciaEnIslaChunks(chA, chB) * macroSize;
+                int cruce = nodo.ramas[i].largo + nodo.ramas[j].largo;
+                if (camino >= factorAtajoPuente * cruce) mejor = Mathf.Max(mejor, camino);
+                else mejor = Mathf.Max(mejor, 0);
+            }
+        nodo.caminoCeldas = mejor;
+
+        // Ramas rotas: hacia donde no se llega a nada, a veces queda el arranque colgando.
+        foreach (Vector3Int d in huecas)
+        {
+            int h = HashCelda(c + d * 7, semilla);
+            if ((h & 0xFFFF) / 65535f >= probabilidadRamaRota) continue;
+            int largo = 1 + (int)((uint)(h >> 16) % 3u); // 1 a 3 celdas de arranque
+            nodo.ramas.Add(new RamaNodo { fin = c + d * largo, dir = d, largo = largo, rota = true });
+        }
+        return nodo;
+    }
+
+    /// <summary>
+    /// Avanza en línea recta desde el centro del nodo y junta, en orden, TODAS las celdas
+    /// pisables de la isla a las que podría llegar la rama: a la misma altura o hasta
+    /// desnivelMaxPuenteCeldas arriba/abajo, siempre que haya espacio para bajar/subir con piezas
+    /// de 45° o zigzag (hace falta avanzar al menos tantas celdas como el desnivel). Pasa de largo
+    /// por los pasillos (se puede elegir una punta más lejana); se corta si entra al aire de una
+    /// sala (hueco sin piso), a una sala colosal, o si se sale de la isla.
+    /// En `avance` deja cuántas celdas recorrió (sirve para decidir si queda una rama rota).
+    /// </summary>
+    private List<(Vector3Int fin, int largo)> PuntasPosiblesRama(Vector3Int c, Vector3Int d, HashSet<Vector3Int> set, int largoMax, out int avance)
+    {
+        var res = new List<(Vector3Int, int)>();
+        avance = 0;
+        for (int k = 1; k <= largoMax; k++)
+        {
+            Vector3Int n = c + d * k;
+            Vector3Int ch = CeldaAMacroChunk(n);
+            if (!EnIsla(ch.x, ch.y, ch.z)) break;
+            int t = ObtenerTipoMacroChunk(ch.x, ch.y, ch.z);
+            if (t == 10) break;
+            avance = k;
+
+            if (EsCeldaPisable(n) && set.Contains(ch)) res.Add((n, k));
+            for (int dy = 1; dy <= desnivelMaxPuenteCeldas && dy < k; dy++) // dy < k: espacio para la pendiente
+            {
+                Vector3Int arriba = n + Vector3Int.up * dy, abajo = n + Vector3Int.down * dy;
+                if (EsCeldaPisable(arriba) && set.Contains(CeldaAMacroChunk(arriba))) res.Add((arriba, k));
+                if (EsCeldaPisable(abajo) && set.Contains(CeldaAMacroChunk(abajo))) res.Add((abajo, k));
+            }
+
+            // Hueco SIN piso de una estructura: el aire de adentro de una sala o un pozo. Cruzarlo
+            // dejaría la pasarela flotando adentro de un cuarto: ahí se corta.
+            if (t != 9 && IsCellEmpty(n.x, n.y, n.z) && IsCellEmpty(n.x, n.y - 1, n.z)) break;
+        }
+        return res;
+    }
+
+    /// <summary>
+    /// ¿La rama pasa solo "a lo corto" por las estructuras? Recorre celda por celda (incluida la
+    /// bajada en 45°/zigzag, que el rayo recto no revisa) y rechaza si:
+    ///  · corre por adentro de un pasillo más de maxCeldasPasilloAtravesadas celdas seguidas
+    ///    (cruzarlo de lado a lado o cortar una esquina sí vale; ir a lo largo, no);
+    ///  · pasa por el aire de adentro de una sala/pozo (hueco sin piso) o por una sala colosal.
+    /// </summary>
+    private bool RecorridoRamaValido(Vector3Int centro, RamaNodo r)
+    {
+        List<Vector3Int> pts = RecorridoRama(centro, r);
+        int seguidas = 0;
+        for (int i = 1; i < pts.Count; i++)
+        {
+            Vector3Int a = pts[i - 1], b = pts[i];
+            Vector3Int paso = new Vector3Int(System.Math.Sign(b.x - a.x), System.Math.Sign(b.y - a.y), System.Math.Sign(b.z - a.z));
+            Vector3Int p = a;
+            while (p != b)
+            {
+                p += paso;
+                if (p == r.fin) return true; // la punta es un pasillo: llegar ahí es el objetivo
+
+                int t = TipoChunkDeCelda(p);
+                if (t == 10) return false;
+                bool hueca = t != 9 && IsCellEmpty(p.x, p.y, p.z);
+                if (!hueca) { seguidas = 0; continue; }
+                if (IsCellEmpty(p.x, p.y - 1, p.z)) return false; // aire de adentro de una sala o pozo
+                if (++seguidas > maxCeldasPasilloAtravesadas) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Recorrido de una rama en celdas, para dibujarla (y después para poner las piezas): tramo
+    /// plano desde el nodo y, si hay desnivel, los últimos |dy| avances lo resuelven:
+    ///  · 45°: cada celda avanza 1 y sube/baja 1 (puntos en diagonal).
+    ///  · zigzag: en cada celda primero baja/sube 1 en vertical y después avanza 1 plano.
+    /// Cada par de puntos consecutivos es UN tramo: plano, diagonal o vertical.
+    /// </summary>
+    public List<Vector3Int> RecorridoRama(Vector3Int centro, RamaNodo r)
+    {
+        var pts = new List<Vector3Int> { centro };
+        int dy = r.fin.y - centro.y;
+        int pasos = Mathf.Abs(dy);
+        int sy = dy > 0 ? 1 : -1;
+        Vector3Int p = centro;
+
+        int planos = Mathf.Max(0, r.largo - pasos);
+        if (planos > 0) { p += r.dir * planos; pts.Add(p); }
+
+        for (int i = 0; i < pasos; i++)
+        {
+            if (r.zigzag)
+            {
+                p += Vector3Int.up * sy; pts.Add(p);   // vertical
+                p += r.dir; pts.Add(p);                 // plano
+            }
+            else
+            {
+                p += r.dir + Vector3Int.up * sy; pts.Add(p); // 45°
+            }
+        }
+        return pts;
+    }
+
+    private static int HashCelda(Vector3Int c, int semilla)
+    {
+        unchecked
+        {
+            int h = semilla;
+            h = h * 31 + c.x; h = h * 31 + c.y; h = h * 31 + c.z;
+            h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+            return h;
+        }
     }
 
     /// <summary>
@@ -8255,22 +8720,6 @@ public class WorldGenerator : MonoBehaviour
     {
         Vector3Int r = RegionDeChunk(mx, my, mz);
         return IslaEsColosal(r.x, r.y, r.z);
-    }
-
-    /// <summary>
-    /// ¿En esta cara están INVERTIDOS los roles interior/exterior respecto a lo que asume el
-    /// generador? La regla general es "lado vacío = interior de la estructura, lado sólido = su
-    /// masa", y por eso la piel exterior se aplica hacia adentro del sólido. En la cáscara de una
-    /// Sala Colosal eso vale para su cara de ADENTRO (la que mira a la nave), pero en la de AFUERA
-    /// el lado vacío es el vacío del MUNDO: ahí el interior queda del lado SÓLIDO y la piel
-    /// exterior tiene que mirar al vacío. Sin esta corrección el casco sale del revés — la pared
-    /// interior por fuera y la exterior metida para adentro.
-    /// </summary>
-    private bool CaraDeCascoColosalInvertida(bool actualVacia, int x, int y, int z, int nx, int ny, int nz)
-    {
-        int sx = actualVacia ? nx : x, sy = actualVacia ? ny : y, sz = actualVacia ? nz : z; // lado sólido
-        int ex = actualVacia ? x : nx, ey = actualVacia ? y : ny, ez = actualVacia ? z : nz; // lado vacío
-        return CeldaEnIslaColosal(sx, sy, sz) && !CeldaEnIslaColosal(ex, ey, ez);
     }
 
     /// <summary>¿Esta CELDA cae dentro del volumen de una sala colosal?</summary>

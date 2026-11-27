@@ -35,7 +35,7 @@ public class PuntoSpawnItem : MonoBehaviour
     [Range(0f, 45f)] public float giroAlAzar = 15f;
 
     [Header("Grupo Excluyente (opcional)")]
-    [Tooltip("Vacío (default) = este punto es TOTALMENTE independiente de los demás.\n\nPodés poner un nombre de grupo (ej: Palet_Izq) o varios separados por comas (ej: Palet_Izq, Palet_Der). En un grupo EXCLUYENTE se evalúan en orden de Prioridad, y en cuanto UNO logra spawnear algo, los demás de ese grupo se apagan directamente sin tirar dados.")]
+    [Tooltip("Vacío (default) = este punto es TOTALMENTE independiente de los demás.\n\nCada nombre es un LUGAR que el objeto ocupa. Un punto puede ocupar varios separados por comas: en el palet la caja grande pide 'E1, E2, E3, E4', el montón de tubos 'E1, E2' y cada barril el suyo ('E1'). Se evalúan de mayor a menor Prioridad (entre iguales, al azar): un punto solo tira sus dados si TODOS sus lugares siguen libres, y si spawnea los ocupa.")]
     public string grupoExclusivo = "";
 
     [Tooltip("Solo importa si tiene Grupo Excluyente. Mayor número = se evalúa ANTES. El objeto grande que quiere prioridad va con un número alto; los que ceden el lugar se quedan en 0.")]

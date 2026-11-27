@@ -46,11 +46,9 @@ public class Linterna : MonoBehaviour
         new EnfoqueLinterna { nombre = "Medio", anguloCono = 45f, alcance = 30f },
         new EnfoqueLinterna { nombre = "Lejos", anguloCono = 20f, alcance = 70f },
     };
-    [Tooltip("OBSOLETO mientras 'Enfoque Fijo' esté en ON. Con qué enfoque arrancaba la partida cuando el ciclado estaba activo.")]
-    public int enfoqueInicial = 0;
     [Tooltip("ON = la linterna se queda SIEMPRE en un solo enfoque y el click de rueda no hace nada. Es como quedó decidido: el paso 'Medio' es el que se ve bien, los otros dos no aportaban.\n\nOFF = vuelve al ciclado de los 3 pasos con el click de rueda (hay que descomentar el bloque de Update también, ver ahí).")]
     public bool enfoqueFijo = true;
-    [Tooltip("Índice del enfoque único cuando 'Enfoque Fijo' está en ON. 1 = el segundo del array ('Medio').\n\n⚠️ Es un campo NUEVO a propósito: reusar 'Enfoque Inicial' no habría servido porque la escena ya lo tiene serializado en 0, y Unity ignora el default del script cuando el campo ya existe guardado.")]
+    [Tooltip("Índice del enfoque único cuando 'Enfoque Fijo' está en ON. 1 = el segundo del array ('Medio').\n\nTambién es el enfoque con el que arranca la partida si se vuelve a activar el ciclado.")]
     public int indiceEnfoqueFijo = 1;
 
     [Header("Sonido (opcional)")]
@@ -99,7 +97,7 @@ public class Linterna : MonoBehaviour
 
         if (enfoques != null && enfoques.Length > 0)
         {
-            EnfoqueActual = Mathf.Clamp(enfoqueFijo ? indiceEnfoqueFijo : enfoqueInicial, 0, enfoques.Length - 1);
+            EnfoqueActual = Mathf.Clamp(indiceEnfoqueFijo, 0, enfoques.Length - 1); // también es el de arranque si se vuelve a ciclar
             AplicarEnfoque();
         }
     }

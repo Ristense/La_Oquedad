@@ -3,7 +3,17 @@ guid: 8f3202662489dea41971183ecc04ad24
 ModelImporter:
   serializedVersion: 24600
   internalIDToNameTable: []
-  externalObjects: {}
+  externalObjects:
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: MayaMetalica
+    second: {fileID: 2100000, guid: 5e2aa3466061784428da9f07a8b0714d, type: 2}
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: Metal_Placas_Oxidadas
+    second: {fileID: 2100000, guid: 2d090e05b26794f49a37a58f4f7c3ec9, type: 2}
   materials:
     materialImportMode: 2
     materialName: 0

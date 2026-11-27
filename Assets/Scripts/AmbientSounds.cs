@@ -424,7 +424,19 @@ public class AmbientSounds : MonoBehaviour
         bool enComunidad = worldGen != null
             && WorldGenerator.EsTipoComunidad(worldGen.TipoMacroChunkEnPosicion(jugadorTransform.position));
 
-        jugadorDentro = hayTecho || enComunidad;
+        // Techo alto de los sacados del pasillo (1 o 2 pisos extra = 40-60 m): el raycast tampoco
+        // llega. Pero la grilla sabe la verdad: si la celda del jugador es HUECO de una estructura
+        // (no el vacío del mundo, tipo 9), está adentro, tenga el techo a la altura que tenga.
+        // Parado ARRIBA de un pasillo la celda es sólida (o vacío), así que sigue contando afuera.
+        bool enHuecoDeEstructura = false;
+        if (worldGen != null)
+        {
+            Vector3Int c = worldGen.MundoACelda(jugadorTransform.position + Vector3.up * 0.5f);
+            enHuecoDeEstructura = worldGen.IsCellEmpty(c.x, c.y, c.z)
+                && worldGen.TipoMacroChunkEnPosicion(jugadorTransform.position + Vector3.up * 0.5f) != 9;
+        }
+
+        jugadorDentro = hayTecho || enComunidad || enHuecoDeEstructura;
     }
 
     private void ControlarVientoDelVacio()

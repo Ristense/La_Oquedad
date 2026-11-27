@@ -23,7 +23,7 @@ MonoBehaviour:
   cantidadLoot: {x: 3, y: 5}
   mobiliario: []
   prefabsCentrales:
-  - {fileID: 1695304201056143589, guid: 9a49f0a02f53b954c85e341aba561d08, type: 3}
+  - {fileID: 5751681608485912973, guid: 1e44e8778e8fbed4bbb2648cf82a8e48, type: 3}
   seccionAgua: {fileID: 694945247841648582, guid: 6e659f1d88d2426478d826ff554358a3, type: 3}
   seccionComida: {fileID: 0}
   seccionBateria: {fileID: 2937392954690598533, guid: 39dd7ba27c0c2ac4887c65f0b7253e35, type: 3}

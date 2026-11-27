@@ -54,6 +54,9 @@ public class HabitanteRutina : MonoBehaviour
     public KeyCode teclaQuedarse = KeyCode.G;
 
     public bool TieneMision { get; private set; }
+    /// <summary>¿Es el que da la misión de BUSCAR OTRA VIVIENDA? Lo decide el WorldGenerator (uno por vivienda).</summary>
+    public bool TieneMisionVivienda { get; private set; }
+    private float proximoRefrescoIndicador;
     public IndicadorMision Indicador { get; private set; }
     /// <summary>La misión que da (de Resources/Misiones), elegida por semilla. Null si no tiene.</summary>
     public MisionData Mision { get; private set; }
@@ -465,6 +468,8 @@ public class HabitanteRutina : MonoBehaviour
 
         EmpezarAtencion();
         if (IntentarEntregarDeMano()) return;
+        if (AtenderLlegadaDeOtraVivienda()) return;
+        if (AtenderMisionVivienda()) return;
         if (AtenderMision()) return;
 
         // Mecánica de entrega directa (desactivada por defecto con permitirEntregarRecursoDirecto = false)
@@ -509,10 +514,61 @@ public class HabitanteRutina : MonoBehaviour
         return ultima;
     }
 
+    // ---------- Misión de buscar otra vivienda ----------
+
+    /// <summary>
+    /// Este habitante pasa a ser el que da la misión de BUSCAR OTRA VIVIENDA (antes la daba un NPC
+    /// fijo en el centro). No da además una misión de cofre, para que su marca no se pise.
+    /// </summary>
+    public void AsignarMisionVivienda()
+    {
+        TieneMisionVivienda = true;
+        TieneMision = false;
+        Mision = null;
+        Indicador = GetComponent<IndicadorMision>();
+        if (Indicador == null) Indicador = gameObject.AddComponent<IndicadorMision>();
+        ActualizarIndicadorMision();
+    }
+
+    /// <summary>
+    /// Cualquier habitante: si alguna vivienda (que ya te había dado su misión) te estaba
+    /// buscando a ESTA, hablarle a cualquiera de acá la completa.
+    /// </summary>
+    private bool AtenderLlegadaDeOtraVivienda()
+    {
+        if (wgMision == null || !wgMision.EntregarConexionesHacia(macroVivienda)) return false;
+        wgMision.TryObtenerPistaVivienda(macroVivienda, out string texto);
+        MostrarDialogo(string.IsNullOrWhiteSpace(texto) ? $"[{NombreRol()}] ¿Vienen de otra vivienda? Entonces no estamos solos." : texto);
+        ActualizarIndicadorMision();
+        return true;
+    }
+
+    /// <summary>El que tiene la misión de vivienda: te da la pista (y leerla = aceptarla).</summary>
+    private bool AtenderMisionVivienda()
+    {
+        if (!TieneMisionVivienda || wgMision == null) return false;
+        if (!wgMision.TryObtenerPistaVivienda(macroVivienda, out string texto) || string.IsNullOrWhiteSpace(texto)) return false;
+
+        wgMision.AceptarMisionVivienda(macroVivienda);
+        MostrarDialogo(texto);
+        ActualizarIndicadorMision();
+        return true;
+    }
+
     /// <summary>"!" si la tiene para dar, "?" si está en curso, nada si no tiene o ya se cerró.</summary>
     private void ActualizarIndicadorMision()
     {
         if (Indicador == null) return;
+
+        if (TieneMisionVivienda)
+        {
+            if (wgMision == null || !wgMision.TryObtenerDatosVivienda(macroVivienda, out DatosVivienda d)
+                || !d.tieneObjetivo || d.conectada)
+                Indicador.SetEstado(IndicadorMision.Estado.Ninguna);
+            else
+                Indicador.SetEstado(d.misionAceptada ? IndicadorMision.Estado.ViviendaEnCurso : IndicadorMision.Estado.ViviendaDisponible);
+            return;
+        }
         if (!TieneMision) { Indicador.SetEstado(IndicadorMision.Estado.Ninguna); return; }
 
         RegistroMisiones.Mision m = RegistroMisiones.Buscar(macroVivienda, indiceHabitante);
@@ -801,6 +857,14 @@ public class HabitanteRutina : MonoBehaviour
         if (!inicializado) return;
 
         ActualizarInteraccion();
+
+        // La misión de vivienda se completa hablándole a la GENTE DE LA OTRA vivienda: este NPC
+        // no se entera, así que revisa su marca de vez en cuando.
+        if (TieneMisionVivienda && Time.unscaledTime >= proximoRefrescoIndicador)
+        {
+            proximoRefrescoIndicador = Time.unscaledTime + 1f;
+            ActualizarIndicadorMision();
+        }
 
         // La rutina es función del reloj: mientras te atiende, lo que avanza el reloj se le descuenta
         // al desfase, así al soltarte sigue exactamente donde quedó en vez de "saltar" adelante.

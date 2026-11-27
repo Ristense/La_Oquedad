@@ -14,13 +14,18 @@ public class IndicadorMision : MonoBehaviour
     {
         Ninguna,
         Disponible,
-        EnCurso
+        EnCurso,
+        // Misión de buscar otra vivienda: mismo "!" / "?" pero con su propio color.
+        ViviendaDisponible,
+        ViviendaEnCurso
     }
 
     [Tooltip("Prefab opcional para la marca (ícono, modelo). Vacío = un \"!\"/\"?\" de texto.")]
     public GameObject prefabMarca;
     public Color colorDisponible = new Color(1f, 0.85f, 0.1f);
     public Color colorEnCurso = new Color(0.6f, 0.85f, 1f);
+    [Tooltip("Color de la misión de BUSCAR OTRA VIVIENDA (\"!\" para darla, \"?\" en curso). Distinto al de las misiones de cofre.")]
+    public Color colorVivienda = new Color(0.35f, 1f, 0.45f);
     [Tooltip("Metros por encima de la cabeza (el punto más alto de los renderers del NPC).")]
     public float alturaSobreCabeza = 0.5f;
     [Tooltip("Tamaño del texto en metros, aprox.")]
@@ -63,8 +68,10 @@ public class IndicadorMision : MonoBehaviour
 
         if (texto != null)
         {
-            texto.text = estado == Estado.Disponible ? "!" : "?";
-            texto.color = estado == Estado.Disponible ? colorDisponible : colorEnCurso;
+            bool paraDar = estado == Estado.Disponible || estado == Estado.ViviendaDisponible;
+            bool vivienda = estado == Estado.ViviendaDisponible || estado == Estado.ViviendaEnCurso;
+            texto.text = paraDar ? "!" : "?";
+            texto.color = vivienda ? colorVivienda : (paraDar ? colorDisponible : colorEnCurso);
         }
     }
 
