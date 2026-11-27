@@ -1,4 +1,4 @@
-# Game Design Document (GDD) - In Side Us
+# Game Design Document (GDD) - La Oquedad
 
 ## Resumen del Proyecto
 **In Side Us** es un juego que combina mecánicas de supervivencia, escalada/rapel, exploración de laberintos procedimentales y gestión de inventario, enfocado en una atmósfera opresiva. Toda la interfaz (HUD) se basa en la idea de que "El Tiempo es tu Mayor Enemigo", sustituyendo los porcentajes de recursos tradicionales por contadores temporales regresivos.
@@ -332,7 +332,9 @@ Reemplaza la lógica anterior (§5 "Decoración"). Modelo mental: una **corrida*
 
 ---
 
-## 5.10. Objetos de Borde de Pasillo (`IntentarGenerarObjetosBorde`, agregado 2026-08-21)
+## 5.10. Objetos de Borde de Pasillo (`IntentarGenerarObjetosBorde`, agregado 2026-08-21) — ⚠️ QUITADO 2026-11-13
+> **Ya no existe:** se sacó del código (a pedido) junto con el rework de tuberías de techo (§21.1.b). Lo de abajo queda como referencia histórica.
+
 Props a nivel de piso (cajas, escombros, tachos) regados en la **franja pegada a las paredes** de los pasillos. La franja es matemática pura por seed (sin colliders de spawn): desde cada cara lateral CON pared, `anchoFranjaBorde` (2m) hacia el centro — caras sin pared (pasillo abierto, balcón, void) no tienen franja, así que los objetos quedan **siempre del lado de la pared por construcción**.
 
 *   **Campos:** `prefabsObjetoBorde` (pivote en la BASE; array vacío = apagado), `probabilidadObjetoBorde` (0.35, **por cara** — una pared puede tener escombros y la de enfrente no), `objetosPorCara` (1-3), `margenFranjaBorde` (1m desde las esquinas de celda), `objetoBordeMiraAlPasillo` (OFF = yaw aleatorio/escombro, ON = de espaldas a la pared).
@@ -969,6 +971,18 @@ Primeras piezas de un objetivo más amplio ("los pasillos se sienten vacíos") �
 
 `luzTechoOffset` y `tuberiaOffsetLateral` quedaron marcados **OBSOLETOS en el tooltip pero NO se borraron**: borrar un campo serializado vacía su valor en la escena (§17.2, y volvió a pasar esta sesión con `prefabsPasarelaConEscaleraIzquierda`).
 
+### 21.1.b. Tuberías de techo modulares v2 — por fin conectadas (2026-11-13)
+**Problema:** las tuberías de techo se cortaban solas. Un pasillo con un **sacado** al costado tenía 3 vecinos abiertos, dejaba de contar como tramo recto y la tubería se cortaba con un tapón de cada lado. Además, cruces y codos no calzaban con las rectas cuando cada eje elegía otro carril, y en los sacados de techo alto la tubería quedaba colgando del techo viejo.
+
+**Solución (`WorldGenerator`, sección "Tuberías Modulares"):**
+*   **Solo los pasillos de verdad cuentan como vecino**: los ensanches/sacados no. La tubería sigue derecho por al lado de un sacado sin cortarse.
+*   Cada celda detecta sus **salidas** y arma: **recta** (2 opuestas), **curva** (2 en ángulo), **T** (3) o **cruce** (4). T y cruce usan `prefabsTuberiaT` / `prefabsTuberiaCruce`; **sin prefab**, los brazos rectos llegan al centro y se juntan, así el recorrido no se corta.
+*   **Cruces y codos van en la intersección geométrica de los carriles X y Z** (`CentroUnionTuberia`): los brazos llegan a las rectas laterales aunque cada eje haya elegido otro carril.
+*   **Techo alto**: `PisosHuecosEncima` mide cuántos pisos huecos hay encima. Tubería y luces de techo suben al techo real, y `SubirTuberiaSiHaceFalta` une con un tramo vertical y dos codos cuando el vecino tiene la tubería más abajo. Lo pone la celda ALTA, pegado al muro.
+*   **Perillas:** `probabilidadTuberia` (POR CELDA; 1 = continuas, menos = cortes con tapón), `longitudUnionTuberia` (largo del fitting entre conectores opuestos, 2 m), `yawBaseTuberiaT` (si la T no viene con brazos +X/+Z/-X).
+*   El debug que dibujaba la ruta en Game (`DebugTuberiasModulares`, `dibujarDebugTuberias`, `radioDebugTuberias`) se **quitó** una vez confirmado que conectan bien. `DiagnosticarTuberia` queda en el WorldGenerator por si hace falta volver a depurar.
+*   Con este rework se quitaron, a pedido, los **Objetos de Borde** (§5.10) y los **Items de Pasillo**.
+
 ### 21.2. Centinelas — de "weones" a cazadores (`Centinela.cs`)
 Referencia de diseño pedida: **Alien Isolation** — que el bicho no sea omnisciente, pero que **razone con pistas** y decida a dónde ir.
 
@@ -1459,3 +1473,87 @@ Tres caminos anotados, sin implementar, de más barato a más caro:
     resuelto/fallido, con huella (cama vacía, frases, karma). Asset "Suceso" genérico. Timeline ya está instalado.
 *   Variedad de caminatas por habitante (varios clips).
 *   Assets: varios FBX pesan >10 MB (mesas, silla, farol, escaleras 78 MB) y no se suben al repo; reexportar livianos.
+
+---
+
+## 26. Actualización 2026-11-21 — Misiones completas, dron, cofre, centinela y ajustes
+
+### 26.1. Misiones de cofre: el circuito entero (`MisionData`, `RegistroMisiones`, `IndicadorMision`)
+*   **Quién da misiones:** el habitante (`HabitanteRutina`) tiene `probabilidadMision` (0.3, por semilla, con
+    su propio `System.Random` para no moverle la profesión ni la rutina). Elige una `MisionData` de
+    `Resources/Misiones` ponderada por `pesoAparicion`.
+*   **`IndicadorMision`**: "!" amarillo flotando sobre la cabeza (tiene misión para dar), "?" celeste (en curso),
+    nada (no tiene o ya se cerró). Mira a la cámara y flota. `prefabMarca` opcional para un ícono propio.
+*   **Aceptar**: [E] al habitante → `WorldGenerator.SpawnCofreMision` pone el cofre en un **pasillo con piso
+    FUERA de la comunidad**, a máx. `distanciaMaxCofreMision` (2) celdas de su borde. Nunca en pozos ni en el vacío.
+*   **Contenido**: cada objeto pedido sale **garantizado** — en hijos `PuntoMision` si los hay; si no, en
+    `PuntoSpawnItem` del cofre elegidos al azar (esos ya no sacan extras). Los demás `PuntoSpawnItem` dan
+    extras por probabilidad. Todo aparece **kinematic** (`Congelar`): encimados dentro del cofre, con física
+    se empujaban y salían volando. La mano les devuelve la física al soltarlos.
+*   El cofre NO va a los contenedores por celda (la descarga lo destruiría y no es parte de la semilla).
+*   **Entregar**: con un objeto pedido **en la mano**, mirando al NPC sale "[E] Entregar …". Se entrega **de a
+    uno**; el NPC dice lo que falta (`frasesEntregaParcial` + "Todavía me falta: 1 Comida"). Con el último:
+    `frasesAgradecimiento`, `karmaEntregar` y se apaga el indicador. [G] para quedárselo (§25.4).
+*   **`RegistroMisiones`** (estático): varias misiones a la vez, `Seleccionada` (la elegirá la tablet),
+    `Karma`, `OnCambio`. Identidad = vivienda (macro) + índice del habitante, así sobrevive a que el NPC se
+    descargue. Se vacía con mundo nuevo (el karma se queda) y con `SubsystemRegistration` (Play sin recarga de dominio).
+*   **Pendiente:** elegir la misión actual desde la tablet; efectos reales del karma.
+
+### 26.2. Habitante que te atiende
+*   Al hablarle con [E] se **detiene y gira hacia vos**. Mientras lo mirás se queda quieto; si dejás de mirarlo
+    espera `esperaAlDejarDeMirar` (1 s) y vuelve a su rutina **donde la dejó** (lo que avanza el reloj mientras
+    te atiende se le descuenta al desfase). Si te alejás más de `alcanceInteraccion × multiplicadorDistanciaAtencion`, se suelta.
+
+### 26.3. Cofre interactivo (`CofreInteractivo.cs`)
+*   [E] mirándolo abre/cierra: solo prende el Bool `Abierto` del Animator (`Cofre_AnimatorController`, clips
+    `Cofre_Abrir` / `Cofre_Cerrar`, sin Exit Time).
+*   **Bloqueo** preparado pero APAGADO (`usarBloqueo`): pediría "[E] Desbloquear" antes de abrir. Falta el
+    cómo (llave, minijuego, código).
+
+### 26.4. Compañero dron (`CompaneroDron.cs`, prefab `DronCompanero`)
+*   Flota al hombro con linterna y cámara propia. **Z** mandar adonde apuntás / volver, **X** pilotear (WASD,
+    Space sube, Ctrl baja, mouse gira), **T** luz, **V** cámara en pantalla completa / ventanita.
+*   `distanciaMaxima` (50 m): si la pasa pierde la señal y vuelve solo.
+*   **Centinelas lo ven** con su misma vista: si lo detectan dan la alerta donde está el dron (y el dron vuelve).
+*   ⚠️ **Bug que costó**: en el prefab, `Camara` apuntaba a la **Main Camera** y `Luz` a la **Linterna**. El dron
+    le ponía su RenderTexture a la cámara del jugador y la apagaba → "Display 1 · No cameras rendering".
+    Ahora `EsDelJugador` ignora cualquier cámara/luz del jugador y crea las suyas; la cámara del dron se arma
+    apagada, con su textura, en otro display y debajo de la Main Camera. **Regla:** Camara/Luz vacías o hijas del dron.
+
+### 26.5. Centinela nuevo (`Centinela.cs`, prefab `Sentinelas`)
+*   El objeto raíz sigue girando en todos los ejes al volar, pero el **modelo** (hijo opcional) solo gira en Y:
+    mira a los lados sin inclinarse. Controller nuevo `Sentinela_Controller`.
+*   Spawn de debug en una celda libre del cuartel.
+*   ⚠️ `Sentinelas.fbx` y algunas texturas pesan >10 MB y no viajan en el respaldo: copiarlos a mano.
+
+### 26.6. Mundo
+*   **Enlaces forzados entre chunks de isla** (`EnlaceForzado`): algunas conexiones se tallan SIEMPRE, así la
+    isla deja de depender de que dos tipos de chunk "quieran" conectarse.
+*   **Relieve tetris en salas colosales**: la misma receta de §25.1 aplicada al piso de la nave.
+*   **Diagnóstico F4** (`teclaDiagnosticoChunk`): muestra qué tipo de chunk tenés y por qué.
+*   **Casas colgantes** en los puntos de andamio de la comunidad (`RoomData.prefabsCasaColgante`), ancladas
+    por malla y `ParedPozo` contra la pared (cierra el pendiente de §25.2).
+*   **Comunidad cerrada**: donde toca el vacío u otra sala abierta pone su propia cáscara (pared, y techo si
+    arriba hay vacío), con puerta hacia otra sala abierta. Antes quedaba destapada al cielo.
+*   **Luces** de pared (`Luz_ParedChica01/02`) y cuadradas (`Luz_Cuadrada`, `Luz_CuadradaChica`).
+*   **Tuberías de techo v2**: ver §21.1.b.
+*   **Quitados a pedido**: Items de Pasillo y Objetos de Borde (§5.10).
+*   `burbujaPorAlcance` (generar solo lo alcanzable caminando) existe pero queda **apagado**: en la prueba dio
+    menos FPS que el cubo (mismo dibujo por el frustum culling, más CPU por el BFS).
+
+### 26.7. Jugador y sonido
+*   **Tirolina**: cada disparo gasta una bala (2 por cargador = una tirolina), acierte o falle; la rayita
+    (`iconosMunicion`) se apaga al disparar. Recarga con R.
+*   **Ambiente en la vivienda**: capa de `AmbientSounds` con contexto Vivienda; el base interior baja a
+    `factorBaseEnVivienda` (0.25). La comunidad cuenta como **interior** aunque el techo quede fuera del
+    raycast (60-80 m > `alturaDeteccionTecho`). `Velocidad Fade` 0 en una capa se toma como 1.5 (antes la dejaba muda).
+    Campo `debugEstado` (solo lectura) muestra dentro/fuera, tipo de chunk, contextos y volumen de cada fuente.
+*   Items de cubo (Agua/Comida/Energia): para agarrarse necesitan **capa ObjetoInventario** (la mano solo mira
+    esa capa), `InventoryItem` con Data y collider.
+
+### 26.8. ⚠️ Pendientes de esta sección
+*   El notebook borró `Animation/Unity`: `NPC_Rutina_Animator` usaba `Idle_FoldArms_Loop` y `Walk_Formal_Loop`
+    de ahí → los habitantes quedan sin animar. Hay copias en `Animation/NPC_Rutina`: re-apuntar el animator.
+*   `Lata Cuadrada.Comida` y `NutriPasta.LataGrande` (assets de datos) comparten GUID desde el commit inicial.
+*   Pegar carpetas a mano entre PCs resucita archivos borrados (`Generador`, `Luces_dePared`, `VigaParedFinal`):
+    commitear antes de pegar y sincronizar por La_Oquedad.
