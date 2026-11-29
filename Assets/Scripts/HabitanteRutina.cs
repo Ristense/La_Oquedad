@@ -906,7 +906,9 @@ public class HabitanteRutina : MonoBehaviour
         }
 
         esquive = Vector3.SmoothDamp(esquive, CalcularEsquive(pos, mirar), ref velocidadEsquive, suavidadEsquive);
-        transform.position = pos + esquive + Vector3.up * (alturaBase + alturaSobrePiso);
+        Vector3 enPiso = pos + esquive;
+        enPiso.y = AlturaPisoReal(enPiso);
+        transform.position = enPiso + Vector3.up * (alturaBase + alturaSobrePiso);
         mirar.y = 0f;
         if (mirar.sqrMagnitude > 1e-4f)
         {
@@ -917,6 +919,34 @@ public class HabitanteRutina : MonoBehaviour
         }
         primerFrame = false;
         AplicarAnimator();
+    }
+
+    // ---- Piso real ----
+    // Los puntos de la ruta salen de la altura TEÓRICA de la celda (celda.y * cellSize), pero el
+    // piso que se genera ahí puede tener grosor o venir levantado: el NPC quedaba enterrado hasta
+    // la cintura. Un rayo hacia abajo lo apoya sobre la geometría real.
+    [Header("Piso real")]
+    [Tooltip("Cuánto busca el piso real por encima y por debajo de la altura teórica de la celda (m).")]
+    public float margenBusquedaPiso = 2.5f;
+
+    private readonly RaycastHit[] hitsPiso = new RaycastHit[8];
+
+    private float AlturaPisoReal(Vector3 p)
+    {
+        Vector3 origen = p + Vector3.up * margenBusquedaPiso;
+        int n = Physics.RaycastNonAlloc(origen, Vector3.down, hitsPiso, margenBusquedaPiso * 2f, ~0, QueryTriggerInteraction.Ignore);
+
+        // El más cercano al origen que no sea el propio NPC (su cápsula) ni una pared casi vertical.
+        float mejorDist = float.MaxValue;
+        float y = p.y;
+        for (int i = 0; i < n; i++)
+        {
+            RaycastHit h = hitsPiso[i];
+            if (h.collider.transform.IsChildOf(transform)) continue;
+            if (h.normal.y < 0.7f) continue;
+            if (h.distance < mejorDist) { mejorDist = h.distance; y = h.point.y; }
+        }
+        return y;
     }
 
     // ---- Animator (opcional) ----
