@@ -8329,7 +8329,7 @@ public class WorldGenerator : MonoBehaviour
     private bool EsEstructuraTransitable(Vector3Int ch)
     {
         int t = ObtenerTipoMacroChunk(ch.x, ch.y, ch.z);
-        if (t == 9 || t == 10) return false;
+        if (t == 9 || t == 10 || EsTipoComunidad(t)) return false; // la vivienda es cerrada: no hay por dónde entrar
         if (!EnIsla(ch.x, ch.y, ch.z)) return true;
         return ChunksConectadosDeIsla(RegionDeChunk(ch.x, ch.y, ch.z)).Contains(ch);
     }
@@ -8343,7 +8343,7 @@ public class WorldGenerator : MonoBehaviour
             Vector3Int n = c + d * k;
             Vector3Int ch = CeldaAMacroChunk(n);
             int t = ObtenerTipoMacroChunk(ch.x, ch.y, ch.z);
-            if (t == 10) break;
+            if (t == 10 || EsTipoComunidad(t)) break; // ni la sala colosal ni una vivienda: no se atraviesan
             avance = k;
 
             if (EsCeldaPisable(n) && EsEstructuraTransitable(ch)) res.Add((n, k));
@@ -8492,7 +8492,7 @@ public class WorldGenerator : MonoBehaviour
         {
             if (!columnas.Add(new Vector2Int(p.celda.x, p.celda.z))) return false;
             int t = TipoChunkDeCelda(p.celda);
-            if (t == 10) return false;
+            if (t == 10 || EsTipoComunidad(t)) return false;
             bool desvio = p.dir != r.dir || p.tipo == 2;
             if (desvio && t != 9) return false;
             bool hueca = t != 9 && IsCellEmpty(p.celda.x, p.celda.y, p.celda.z);
