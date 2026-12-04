@@ -44,7 +44,7 @@ Light:
   serializedVersion: 13
   m_Type: 0
   m_Color: {r: 1, g: 1, b: 1, a: 1}
-  m_Intensity: 100
+  m_Intensity: 109.98982
   m_Range: 10
   m_SpotAngle: 89.432396
   m_InnerSpotAngle: 58.055824
@@ -87,7 +87,7 @@ Light:
   m_LightShadowCasterMode: 2
   m_AreaSize: {x: 1, y: 1}
   m_BounceIntensity: 1
-  m_ColorTemperature: 7000
+  m_ColorTemperature: 4500
   m_UseColorTemperature: 1
   m_BoundingSphereOverride: {x: 0, y: 0, z: 0, w: 0}
   m_UseBoundingSphereOverride: 0
@@ -95,7 +95,7 @@ Light:
   m_ForceVisible: 0
   m_ShapeRadius: 0
   m_ShadowAngle: 0
-  m_LightUnit: 2
+  m_LightUnit: 0
   m_LuxAtDistance: 1
   m_EnableSpotReflector: 1
 --- !u!114 &124033737807928961
@@ -249,15 +249,15 @@ PrefabInstance:
     m_Modifications:
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalPosition.x
-      value: -37.72578
+      value: 7.0756493
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalPosition.y
-      value: 3.173
+      value: -9.247
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalPosition.z
-      value: 11.785638
+      value: -1.2843618
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalRotation.w
@@ -273,7 +273,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalRotation.z
-      value: 0
+      value: -0
       objectReference: {fileID: 0}
     - target: {fileID: -8679921383154817045, guid: eefb6a00efc8e1a4aa7bef3c12a23dcb, type: 3}
       propertyPath: m_LocalEulerAnglesHint.x

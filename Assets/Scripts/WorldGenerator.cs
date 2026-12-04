@@ -526,6 +526,21 @@ public class WorldGenerator : MonoBehaviour
     [Tooltip("Cuando una rama sube o baja: probabilidad de hacerlo en ZIGZAG (bajada vertical + tramo plano, por escalones). El resto va en rampa a 45° (1 celda de avance por cada celda de altura).")]
     [Range(0f, 1f)]
     public float probabilidadZigzag = 0.5f;
+    [Tooltip("Subidas largas: cuántos escalones (rampas de 1 celda) seguidos antes de un DESCANSO donde la pasarela gira al costado y después vuelve a su línea. 2 = sube 2, descansa, dobla. Más alto = subidas más derechas.")]
+    [Range(1, 6)]
+    public int escalonesSeguidosMax = 2;
+    [Header("Pasarelas Exteriores (las piezas de los nodos colgantes)")]
+    [Tooltip("ON = los nodos colgantes se CONSTRUYEN con las piezas de abajo (además del dibujo de debug). Cada pieza mide 1 celda (20 m) y va centrada en su celda; no hace falta Conector: el generador mide el modelo y lo gira solo.")]
+    public bool generarPasarelasExteriores = true;
+    [Tooltip("Tramos planos de 1 celda. Si ponés varias, cada celda elige una por semilla.")]
+    public GameObject[] prefabsPasarelaExtRecta;
+    [Tooltip("Tramos que suben 1 celda mientras avanzan 1 (45°). El modelo puede subir para cualquier lado: se detecta solo.")]
+    public GameObject[] prefabsPasarelaExtRampa;
+    [Tooltip("La plataforma del centro del nodo (1x1 celda).")]
+    public GameObject[] prefabsPasarelaExtNodo;
+    [Tooltip("Metros que se sube cada pieza sobre el piso de su celda (si quedan hundidas o flotando respecto al pasillo).")]
+    public float alturaPasarelaExterior = 0f;
+
     [Tooltip("Cuántas celdas SEGUIDAS de pasillo puede atravesar una rama en su camino. 1 = solo cruzar un pasillo de lado a lado o cortar una esquina (ahí después va la pasarela en vez de esa pared). Más alto = puede correr a lo largo de un pasillo. 0 = nunca atraviesa nada.")]
     [Range(0, 5)]
     public int maxCeldasPasilloAtravesadas = 1;
@@ -663,6 +678,7 @@ public class WorldGenerator : MonoBehaviour
         cacheIslaConectada.Clear();
         padreEnIsla.Clear();
         cacheNodosIsla.Clear();
+        cachePiezasExt.Clear();
         diagPuentesIsla.Clear();
         cacheIslaColosal.Clear();
         cacheIslaSinViviendas.Clear();
@@ -1299,6 +1315,7 @@ public class WorldGenerator : MonoBehaviour
         cacheIslaConectada.Clear();
         padreEnIsla.Clear();
         cacheNodosIsla.Clear();
+        cachePiezasExt.Clear();
         diagPuentesIsla.Clear();
         cacheIslaColosal.Clear();
         cacheIslaSinViviendas.Clear();
@@ -3512,6 +3529,27 @@ public class WorldGenerator : MonoBehaviour
         return false;
     }
 
+    // Sala de pruebas: mientras no es null, los puntos spawnean como hijos de esto, quedan prendidos
+    // y no se registran en ninguna celda (la sala no es parte del mundo generado).
+    private Transform padrePrueba;
+    private readonly List<GameObject> spawneadosPrueba = new List<GameObject>();
+
+    /// <summary>
+    /// Procesa los PuntoSpawnItem de algo armado a mano en la escena (la sala de pruebas) con las
+    /// MISMAS reglas que en el mundo: probabilidades, grupos excluyentes, giros, pegar al piso y
+    /// puntos anidados. Devuelve lo que spawneó (para poder borrarlo y volver a tirar).
+    /// </summary>
+    public List<GameObject> SpawnearPuntosDePrueba(GameObject raiz, int semilla)
+    {
+        spawneadosPrueba.Clear();
+        padrePrueba = raiz.transform;
+        Random.State prev = Random.state;
+        Random.InitState(semilla);
+        try { ProcesarPuntosSpawnItem(raiz, Vector3Int.zero); }
+        finally { Random.state = prev; padrePrueba = null; }
+        return new List<GameObject>(spawneadosPrueba);
+    }
+
     private bool ResolverPuntoSpawnItem(PuntoSpawnItem punto, Vector3Int celda)
     {
         if (punto == null || !punto.gameObject.activeSelf) return false;
@@ -3520,7 +3558,7 @@ public class WorldGenerator : MonoBehaviour
         // Nada de items en un POZO VERTICAL ni donde no hay piso. Se mira la posición REAL del punto
         // (no la celda dueña del prefab), así cubre cualquier fuente: paredes, pasarelas, objetos
         // anidados. Es lo que evita el container flotando en el medio del pozo.
-        if (EsPosicionDePozoOSinPiso(punto.transform.position, out string motivo))
+        if (padrePrueba == null && EsPosicionDePozoOSinPiso(punto.transform.position, out string motivo))
         {
             if (logPozoParedes)
                 Debug.Log($"[PuntoSpawn] '{punto.name}' en {MundoACelda(punto.transform.position)} BLOQUEADO: {motivo}.");
@@ -3551,7 +3589,28 @@ public class WorldGenerator : MonoBehaviour
             if (alCentro.sqrMagnitude > 0.0001f)
                 rotPunto = Quaternion.LookRotation(-alCentro, Vector3.up) * Quaternion.Euler(0f, punto.yawBase + azar, 0f); // -alCentro: los modelos de silla miran por su -Z
         }
-        GameObject go = Instantiate(elegido, punto.transform.position, rotPunto, transform);
+        else if (punto.giroLibreY > 0f)
+        {
+            float azar = (Random.value * 2f - 1f) * punto.giroLibreY;
+            rotPunto = Quaternion.AngleAxis(azar, Vector3.up) * rotPunto;
+        }
+        GameObject go = Instantiate(elegido, punto.transform.position, rotPunto, padrePrueba != null ? padrePrueba : transform);
+
+        // Pegar al piso: la base de la malla (no el pivote) a la altura del punto. Se mide recién
+        // instanciado, que es cuando el objeto todavía está activo y los renderers tienen bounds.
+        if (punto.pegarAlPiso)
+        {
+            Renderer[] rends = go.GetComponentsInChildren<Renderer>();
+            if (rends.Length > 0)
+            {
+                float minY = float.MaxValue;
+                foreach (Renderer r in rends)
+                    if (!(r is ParticleSystemRenderer) && !(r is TrailRenderer) && !(r is LineRenderer))
+                        minY = Mathf.Min(minY, r.bounds.min.y);
+                if (minY < float.MaxValue)
+                    go.transform.position += Vector3.up * (punto.transform.position.y - minY);
+            }
+        }
 
         // Debug: el nombre dice de dónde salió. Si algo aparece donde no debe, lo seleccionás en la
         // Hierarchy y ya sabés qué prefab lo trajo y en qué celda, sin adivinar.
@@ -3568,6 +3627,7 @@ public class WorldGenerator : MonoBehaviour
         // entera sigue siendo determinista por semilla sin que cada eslabón siembre el suyo.
         ProcesarPuntosSpawnItem(go, celda);
 
+        if (padrePrueba != null) { spawneadosPrueba.Add(go); return true; } // sala de pruebas: queda prendido, sin celda
         go.SetActive(false);
         RegistrarEnCelda(celda, go);
         return true;
@@ -4775,6 +4835,9 @@ public class WorldGenerator : MonoBehaviour
         // 5.7 RINCONES: escena en los nichos que dejan los ensanches del pasillo
         IntentarGenerarRinconPasillo(celda, tipo, mx, my, mz, lx, ly, lz);
 
+        // 5.8 PASARELAS EXTERIORES: piezas de los nodos colgantes que caen en esta celda
+        IntentarGenerarPasarelasExteriores(celda);
+
         // 6. CIERRES DE PASILLOS (puertas en cambios de sección; probabilidadCierre = 0 las apaga)
         IntentarGenerarCierrePasillo(celda, x, y, z, tipo, lx, ly, lz, origin);
 
@@ -5434,8 +5497,10 @@ public class WorldGenerator : MonoBehaviour
         // Mismo veto por cierres que IntentarGenerarPasarela. Faltaba acá, así que el predictor
         // decía "sí" en celdas donde la pasarela después NO se generaba.
         if (HabraCierreEn(x, y, z)
-            || HabraCierreEn(x + 1, y, z) || HabraCierreEn(x - 1, y, z)
-            || HabraCierreEn(x, y, z + 1) || HabraCierreEn(x, y, z - 1))
+            // La puerta va en la cara MENOS de su celda (lx==0 / lz==0): solo la tocan esa celda y
+            // la de enfrente (x+1 / z+1 la tienen en SU cara menos). Antes se vetaban las 4 vecinas,
+            // y con puertas a los dos lados de un chunk no quedaba tramo de 3 para una recta.
+            || HabraCierreEn(x + 1, y, z) || HabraCierreEn(x, y, z + 1))
             return false;
 
         List<float> alturasDisponibles = new List<float> { cellSize * 0.25f, cellSize * 0.75f };
@@ -5451,6 +5516,66 @@ public class WorldGenerator : MonoBehaviour
         alturaLocal = alturasDisponibles[Mathf.Abs(hashAltura) % alturasDisponibles.Count];
         return true;
     }
+
+    // ---------- Pasarelas por LÍNEA de pasillo y cruce de huecos ----------
+
+    /// <summary>
+    /// Altura de la pasarela de una LÍNEA de pasillo: todas las celdas de una misma línea (mismo
+    /// eje, misma fila) comparten altura, así la cadena sigue derecho a través de cruces, T y
+    /// tipos de chunk distintos. Corre en X → la fila es z; corre en Z → la fila es x.
+    /// </summary>
+    private float AlturaLineaPasarela(int x, int y, int z, Vector3Int corrAxis)
+    {
+        int fila = corrAxis.x != 0 ? z : x;
+        int hash = semillaDelMundo + fila * 91733 + y * 26417 + (corrAxis.x != 0 ? 7 : 0) * 104729;
+        float[] alturas = { cellSize * 0.25f, cellSize * 0.75f, cellSize * 0.5f };
+        return alturas[Mathf.Abs(hash) % alturas.Length];
+    }
+
+    /// <summary>Las condiciones de siempre para que una celda lleve pasarela (sin la altura).</summary>
+    private bool HabraPasarelaBase(int x, int y, int z) => HabraPasarelaEn(x, y, z, out _);
+
+    /// <summary>Eje de la corrida que se apoya en la cara `dir` (la perpendicular a la pared).</summary>
+    private static Vector3Int EjeDeCara(Vector3Int dir) => dir.x != 0 ? new Vector3Int(0, 0, 1) : new Vector3Int(1, 0, 0);
+
+    /// <summary>Pasarela normal: celda con pasarela y PARED de ese lado.</summary>
+    private bool SlotPasarelaPared(int x, int y, int z, Vector3Int dir)
+        => HabraPasarelaBase(x, y, z) && !IsCellEmpty(x + dir.x, y, z + dir.z);
+
+    /// <summary>
+    /// Puente sobre un hueco de UNA celda: de ese lado no hay pared (un cruce, la boca de una T,
+    /// un ensanche), pero la cadena sigue a los dos lados — se cruza el hueco para no cortarla.
+    /// </summary>
+    private bool SlotPasarelaPuenteCrudo(int x, int y, int z, Vector3Int dir)
+    {
+        if (!HabraPasarelaBase(x, y, z) || !IsCellEmpty(x + dir.x, y, z + dir.z)) return false;
+        Vector3Int c = EjeDeCara(dir);
+        return SlotPasarelaPared(x + c.x, y, z + c.z, dir) && SlotPasarelaPared(x - c.x, y, z - c.z, dir);
+    }
+
+    /// <summary>
+    /// Puente válido: el crudo, menos el caso en que en ESTA celda también cruza una pasarela del
+    /// otro eje a la MISMA altura (se atravesarían). Ahí cruza solo una, elegida por semilla.
+    /// </summary>
+    private bool SlotPasarelaPuente(int x, int y, int z, Vector3Int dir)
+    {
+        if (!SlotPasarelaPuenteCrudo(x, y, z, dir)) return false;
+        Vector3Int eje = EjeDeCara(dir);
+        Vector3Int otroEje = eje.x != 0 ? new Vector3Int(0, 0, 1) : new Vector3Int(1, 0, 0);
+        if (!Mathf.Approximately(AlturaLineaPasarela(x, y, z, eje), AlturaLineaPasarela(x, y, z, otroEje))) return true;
+
+        // Caras del otro eje: sus paredes son perpendiculares a `otroEje` (dir del otro = eje).
+        bool otroCruza = SlotPasarelaPuenteCrudo(x, y, z, eje) || SlotPasarelaPuenteCrudo(x, y, z, -eje);
+        if (!otroCruza) return true;
+
+        int h = semillaDelMundo ^ (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
+        bool ganaX = (h & 1) == 0;
+        return (eje.x != 0) == ganaX;
+    }
+
+    /// <summary>¿En esa cara de esa celda va pasarela (pared o puente)? Es lo que mira la cadena para seguir.</summary>
+    private bool SlotPasarela(int x, int y, int z, Vector3Int dir)
+        => SlotPasarelaPared(x, y, z, dir) || SlotPasarelaPuente(x, y, z, dir);
 
     private void IntentarInstanciarCartelCoordenadas(Vector3 baseWallPos, Vector3 normalInterior, Vector3Int celda, bool forzar = false)
     {
@@ -5731,19 +5856,7 @@ public class WorldGenerator : MonoBehaviour
 
         if (!debeGenerarPasarela) return;
 
-        // Lista de alturas posibles
-        List<float> alturasDisponibles = new List<float> { cellSize * 0.25f, cellSize * 0.75f };
-        alturasDisponibles.Add(cellSize * 0.5f); // altura media siempre disponible (sin tuberías/luces de pared que estorben)
-
-        // Altura compartida por "línea de pasillo" (hash sobre coordenada perpendicular al eje)
-        int hashAltura;
-        if (tipo == 2)      hashAltura = semillaDelMundo + x * 91733 + y * 26417;
-        else if (tipo == 3) hashAltura = semillaDelMundo + z * 91733 + y * 26417;
-        else                hashAltura = semillaDelMundo
-                                       + Mathf.FloorToInt((float)x / macroSize) * 91733
-                                       + Mathf.FloorToInt((float)y / macroSize) * 26417
-                                       + Mathf.FloorToInt((float)z / macroSize) * 53729;
-        float alturaElegida = alturasDisponibles[Mathf.Abs(hashAltura) % alturasDisponibles.Count];
+        // La altura va por LÍNEA de pasillo: ver AlturaLineaPasarela (cada cara usa la de su eje).
 
         // Detectar vecinos transitables (abiertos): un vecino cuenta como "pasillo continuado"
         // SOLO si es vacío Y está dentro de un macro chunk de pasillo (no Sala Grande ni Abismo).
@@ -5758,10 +5871,12 @@ public class WorldGenerator : MonoBehaviour
         if (totalConexiones <= 1) return;
 
         // No generar pasarelas dentro ni pegadas a una puerta interactiva (cierre): la pasarela
-        // la atravesaría. Se chequea la celda actual y sus 4 vecinas laterales ("atrás y delante").
+        // la atravesaría. Se chequea la celda de la puerta y la de enfrente.
         if (HabraCierreEn(x, y, z)
-            || HabraCierreEn(x + 1, y, z) || HabraCierreEn(x - 1, y, z)
-            || HabraCierreEn(x, y, z + 1) || HabraCierreEn(x, y, z - 1))
+            // La puerta va en la cara MENOS de su celda (lx==0 / lz==0): solo la tocan esa celda y
+            // la de enfrente (x+1 / z+1 la tienen en SU cara menos). Antes se vetaban las 4 vecinas,
+            // y con puertas a los dos lados de un chunk no quedaba tramo de 3 para una recta.
+            || HabraCierreEn(x + 1, y, z) || HabraCierreEn(x, y, z + 1))
             return;
 
         // Centro de la celda en espacio mundo
@@ -5780,9 +5895,9 @@ public class WorldGenerator : MonoBehaviour
         // apuntando al vacío y la pieza de FIN casi no llegaba a colocarse nunca.
         bool ContinuaTramo(int nx, int nz, Vector3Int caraDir)
         {
-            if (!HabraPasarelaEn(nx, y, nz, out float alturaVecina)) return false;
-            if (!Mathf.Approximately(alturaVecina, alturaElegida)) return false;
-            return !IsCellEmpty(nx + caraDir.x, y, nz + caraDir.z);
+            // La altura es por LÍNEA (misma fila = misma altura), así que no hace falta compararla:
+            // basta con que el vecino tenga pasarela de ese lado, por pared o cruzando un hueco.
+            return SlotPasarela(nx, y, nz, caraDir);
         }
 
         // CORRIDAS DE 2 CELDAS (final+final, sin recta al medio) SE DESCARTAN ENTERAS. Las dos
@@ -5817,7 +5932,7 @@ public class WorldGenerator : MonoBehaviour
                 // Cara sólida: colocar segmento recta contra la pared
                 Vector3 wallSolida = cellCenter + new Vector3(dir.x, 0, dir.z) * (cellSize * 0.5f);
                 Vector3 posSeg = wallSolida + normal * pasarelaOffset;
-                posSeg.y = origin.y + y * cellSize + alturaElegida;
+                posSeg.y = origin.y + y * cellSize + AlturaLineaPasarela(x, y, z, corrAxis);
                 bool vm  = ContinuaTramo(x + corrAxis.x, z + corrAxis.z, dir);
                 bool vmn = ContinuaTramo(x - corrAxis.x, z - corrAxis.z, dir);
                 (vm, vmn) = FiltrarCorridaSinRecta(vm, vmn, corrAxis, dir);
@@ -5828,11 +5943,21 @@ public class WorldGenerator : MonoBehaviour
                 // nada, CADA intersección plantaba una recta suelta cruzada en pleno cruce,
                 // conectando nada — y (b) el segmento de la cara sólida realmente se colocó:
                 // la T acompaña a una corrida existente, no flota sola en el cruce.
-                if (prefabPasarelaT != null && (vm || vmn))
+                // Cara abierta hacia el brazo de la T: si la línea sigue a los dos lados, la pasarela
+                // CRUZA el hueco (recta) en vez de cortarse.
+                if (SlotPasarelaPuente(x, y, z, -dir))
+                {
+                    Vector3 wallHueco = cellCenter + new Vector3(-dir.x, 0, -dir.z) * (cellSize * 0.5f);
+                    Vector3 posPuente = wallHueco + (-normal) * pasarelaOffset;
+                    posPuente.y = origin.y + y * cellSize + AlturaLineaPasarela(x, y, z, corrAxis);
+                    bool izqP = Vector3.Cross(new Vector3(corrAxis.x, 0f, corrAxis.z), new Vector3(-dir.x, 0f, -dir.z)).y > 0f;
+                    InstanciarPasarelaSegmento(celda, posPuente, -normal, corrAxis, true, true, izqP);
+                }
+                else if (prefabPasarelaT != null && (vm || vmn))
                 {
                     Vector3 wallOpuesta = cellCenter + new Vector3(-dir.x, 0, -dir.z) * (cellSize * 0.5f);
                     Vector3 posT = wallOpuesta + (-normal) * pasarelaOffset;
-                    posT.y = origin.y + y * cellSize + alturaElegida;
+                    posT.y = origin.y + y * cellSize + AlturaLineaPasarela(x, y, z, corrAxis);
                     InstanciarTPasarela(celda, posT, -normal);
                 }
                 break;
@@ -5845,7 +5970,9 @@ public class WorldGenerator : MonoBehaviour
         // brazos y el codo vienen juntos en el prefab, así que no hay solapes ni huecos que
         // rellenar con piezas sueltas. Solo va si AMBOS brazos continúan en sus vecinos — si no,
         // la esquina es en realidad un final de corrida y caen los segmentos normales del caso 2.
-        if (prefabPasarelaL != null && totalConexiones == 2 && (nN || nS) && (nE || nW))
+        // La L une dos líneas: solo si las dos van a la MISMA altura (cada línea tiene la suya).
+        if (prefabPasarelaL != null && totalConexiones == 2 && (nN || nS) && (nE || nW)
+            && Mathf.Approximately(AlturaLineaPasarela(x, y, z, new Vector3Int(1, 0, 0)), AlturaLineaPasarela(x, y, z, new Vector3Int(0, 0, 1))))
         {
             Vector3Int dirParedZ = nN ? new Vector3Int(0, 0, -1) : new Vector3Int(0, 0, 1); // pared opuesta al abierto en Z
             Vector3Int dirParedX = nE ? new Vector3Int(-1, 0, 0) : new Vector3Int(1, 0, 0); // pared opuesta al abierto en X
@@ -5878,7 +6005,7 @@ public class WorldGenerator : MonoBehaviour
                     (!nN && !nE) ? 180f : // paredes N+E
                     270f;                  // paredes E+S
 
-                Vector3 posL = new Vector3(cellCenter.x, origin.y + y * cellSize + alturaElegida, cellCenter.z);
+                Vector3 posL = new Vector3(cellCenter.x, origin.y + y * cellSize + AlturaLineaPasarela(x, y, z, new Vector3Int(1, 0, 0)), cellCenter.z);
                 GameObject goL = Instantiate(prefabPasarelaL, posL, Quaternion.Euler(0f, yawEsquina, 0f), transform);
                 goL.name = prefabPasarelaL.name + "_L";
                 goL.SetActive(false);
@@ -5918,18 +6045,21 @@ public class WorldGenerator : MonoBehaviour
         // --- CASO 2: PASILLOS ESTÁNDAR / EXTREMOS — colocar segmento en cada cara sólida ---
         foreach (var (dir, normal, corrAxis, abierto) in caras)
         {
-            if (abierto) continue; // Si el vecino es pasillo abierto, no hay pared
+            // Sin pared de este lado (cruce, boca de T, ensanche): solo va si la cadena CRUZA el
+            // hueco — o sea, sigue a los dos lados. Entonces es una recta del medio.
+            bool puente = abierto && SlotPasarelaPuente(x, y, z, dir);
+            if (abierto && !puente) continue;
 
             // Centro de la cara de la pared
             Vector3 wallFaceCenter = cellCenter + new Vector3(dir.x, 0, dir.z) * (cellSize * 0.5f);
 
             // Posición: desde la cara de la pared, hacia el interior
             Vector3 pos = wallFaceCenter + normal * pasarelaOffset;
-            pos.y = origin.y + y * cellSize + alturaElegida;
+            pos.y = origin.y + y * cellSize + AlturaLineaPasarela(x, y, z, corrAxis);
 
-            bool vecinoMas   = ContinuaTramo(x + corrAxis.x, z + corrAxis.z, dir);
-            bool vecinoMenos = ContinuaTramo(x - corrAxis.x, z - corrAxis.z, dir);
-            (vecinoMas, vecinoMenos) = FiltrarCorridaSinRecta(vecinoMas, vecinoMenos, corrAxis, dir);
+            bool vecinoMas   = puente || ContinuaTramo(x + corrAxis.x, z + corrAxis.z, dir);
+            bool vecinoMenos = puente || ContinuaTramo(x - corrAxis.x, z - corrAxis.z, dir);
+            if (!puente) (vecinoMas, vecinoMenos) = FiltrarCorridaSinRecta(vecinoMas, vecinoMenos, corrAxis, dir);
             // ⚠️ De qué LADO de la corrida queda la pared. Antes era `(dir.x < 0 || dir.z < 0)`, y
             // estaba MAL: la izquierda depende de hacia dónde corre el pasillo, no del signo del eje.
             //   · pasillo en Z, pared en X−  → mirando a +Z, la pared está a la IZQUIERDA
@@ -7942,7 +8072,18 @@ public class WorldGenerator : MonoBehaviour
         public Vector3Int dir;      // dirección lateral desde el nodo
         public int largo;           // celdas en horizontal desde el nodo
         public bool rota;           // true = se corta en el aire (los años, se cayó...)
-        public bool zigzag;         // desnivel en escalones (vertical + plano) en vez de rampa a 45°
+        public bool zigzag;         // (sin uso por ahora: falta la pieza vertical)
+        public List<PasoRama> pasos; // las piezas de la rama, celda por celda (sin la llegada)
+    }
+
+    /// <summary>Una pieza de una rama: recta, rampa (sube o baja 1 celda) o descanso (donde gira).</summary>
+    public struct PasoRama
+    {
+        public Vector3Int celda;    // para la rampa, la celda de ABAJO (su base)
+        public Vector3Int dir;      // hacia dónde avanza
+        public int tipo;            // 0 = recta, 1 = rampa, 2 = descanso
+        public bool sube;           // rampa: true = sube al avanzar
+        public int alturaLlegada;   // altura (en celdas) del piso al salir de esta pieza
     }
 
     /// <summary>
@@ -8026,7 +8167,6 @@ public class WorldGenerator : MonoBehaviour
         if (!puentesDentroDeIsla) { diagPuentesIsla[region] = "Puentes Dentro De Isla apagado"; return lista; }
 
         Vector3Int centroIsla = CentroIsla(region.x, region.y, region.z, out int radio, out int radioY, out _);
-        if (EsIslaColosalDeChunk(centroIsla.x, centroIsla.y, centroIsla.z)) { diagPuentesIsla[region] = "isla colosal: sin nodos"; return lista; }
 
         HashSet<Vector3Int> set = ChunksConectadosDeIsla(region);
         int s = macroSize;
@@ -8037,30 +8177,25 @@ public class WorldGenerator : MonoBehaviour
         int nCentros = 0, nPocasRamas = 0, nMismoChunk = 0, nNoAtajo = 0;
         var candidatos = new List<NodoIsla>();
 
-        // Todo el volumen de la isla (más un chunk de margen arriba/abajo no hace falta: el aire
-        // de la isla está DENTRO de su caja).
-        for (int mx = centroIsla.x - radio; mx <= centroIsla.x + radio; mx++)
-            for (int my = centroIsla.y - radioY; my <= centroIsla.y + radioY; my++)
-                for (int mz = centroIsla.z - radio; mz <= centroIsla.z + radio; mz++)
+        // TODA la región, no solo la isla: el aire que importa está ENTRE torres (las islas son
+        // macizas). Cada chunk de aire pertenece a una sola región, así que dos islas vecinas no
+        // calculan el mismo nodo dos veces. Un centro por chunk, al medio y a altura de pasillo:
+        // alineado con las líneas centrales de los pasillos vecinos.
+        int per = Mathf.Max(3, periodoIslas), pv = PeriodoVertical;
+        for (int mx = region.x * per; mx < region.x * per + per; mx++)
+            for (int my = region.y * pv; my < region.y * pv + pv; my++)
+                for (int mz = region.z * per; mz < region.z * per + per; mz++)
                 {
-                    if (!EnIsla(mx, my, mz)) continue;
-                    if (ObtenerTipoMacroChunk(mx, my, mz) != 9) continue; // solo aire de la isla
+                    if (ObtenerTipoMacroChunk(mx, my, mz) != 9) continue; // solo aire
+                    Vector3Int c = new Vector3Int(mx * s + s / 2, my * s + 1, mz * s + s / 2);
+                    nCentros++;
+                    NodoIsla nodo = ArmarNodo(c, set, largoMin, largoMax, semilla);
+                    if (nodo == null) { nPocasRamas++; continue; }
+                    if (nodo.caminoCeldas < 0) { nMismoChunk++; continue; }
 
-                    // Centros a altura de pasillo (ly = 1), en el núcleo del chunk (no en el borde,
-                    // así el nodo queda despegado de las estructuras vecinas).
-                    for (int lx = 1; lx < s - 1; lx++)
-                        for (int lz = 1; lz < s - 1; lz++)
-                        {
-                            Vector3Int c = new Vector3Int(mx * s + lx, my * s + 1, mz * s + lz);
-                            nCentros++;
-                            NodoIsla nodo = ArmarNodo(c, set, largoMin, largoMax, semilla);
-                            if (nodo == null) { nPocasRamas++; continue; }
-                            if (nodo.caminoCeldas < 0) { nMismoChunk++; continue; }
-
-                            // ¿Es atajo? El mejor par de puntas: lo que cuesta caminar vs. cruzar.
-                            if (nodo.caminoCeldas == 0) { nNoAtajo++; continue; }
-                            candidatos.Add(nodo);
-                        }
+                    // ¿Es atajo? El mejor par de puntas: lo que cuesta caminar vs. cruzar.
+                    if (nodo.caminoCeldas == 0) { nNoAtajo++; continue; }
+                    candidatos.Add(nodo);
                 }
 
         // Mejores primero: más ramas completas; a igualdad, orden por hash (determinista).
@@ -8076,6 +8211,7 @@ public class WorldGenerator : MonoBehaviour
         int cupo = rng.Next(cupoMin, cupoMax + 1);
 
         var puntasUsadas = new HashSet<Vector3Int>();
+        var columnasUsadas = new HashSet<Vector2Int>(); // ninguna pieza de un nodo encima o debajo de la de otro
         foreach (NodoIsla n in candidatos)
         {
             if (lista.Count >= cupo) break;
@@ -8087,6 +8223,13 @@ public class WorldGenerator : MonoBehaviour
             bool compartida = false;
             foreach (RamaNodo r in n.ramas) if (!r.rota && puntasUsadas.Contains(r.fin)) { compartida = true; break; }
             if (compartida) continue;
+
+            var cols = new List<Vector2Int> { new Vector2Int(n.centro.x, n.centro.z) };
+            foreach (RamaNodo r in n.ramas) if (r.pasos != null) foreach (PasoRama pr in r.pasos) cols.Add(new Vector2Int(pr.celda.x, pr.celda.z));
+            bool pisa = false;
+            foreach (Vector2Int col in cols) if (columnasUsadas.Contains(col)) { pisa = true; break; }
+            if (pisa) continue;
+            foreach (Vector2Int col in cols) columnasUsadas.Add(col);
 
             foreach (RamaNodo r in n.ramas) if (!r.rota) puntasUsadas.Add(r.fin);
             lista.Add(n);
@@ -8106,6 +8249,7 @@ public class WorldGenerator : MonoBehaviour
         var nodo = new NodoIsla { centro = c };
         var huecas = new List<Vector3Int>(); // direcciones sin llegada, candidatas a rama rota
         var chunksUsados = new HashSet<Vector3Int>();
+        var colsNodo = new HashSet<Vector2Int> { new Vector2Int(c.x, c.z) }; // las vueltas de una rama no pueden pisar a otra
         foreach (Vector3Int d in DirsLaterales)
         {
             // La rama puede pasar de largo un pasillo: toma la primera punta que cae en un chunk
@@ -8117,9 +8261,13 @@ public class WorldGenerator : MonoBehaviour
                 if (largo < largoMin) continue;
                 Vector3Int ch = CeldaAMacroChunk(fin);
                 if (chunksUsados.Contains(ch)) continue;
-                bool zigzag = (HashCelda(c + d * 13, semilla) & 0xFFFF) / 65535f < probabilidadZigzag;
-                var rama = new RamaNodo { fin = fin, dir = d, largo = largo, rota = false, zigzag = zigzag };
-                if (!RecorridoRamaValido(c, rama)) continue;
+                var rama = new RamaNodo { fin = fin, dir = d, largo = largo, rota = false };
+                rama.pasos = PlanRama(c, rama, semilla);
+                if (rama.pasos == null) continue;
+                bool choca = false;
+                foreach (PasoRama pr in rama.pasos) if (colsNodo.Contains(new Vector2Int(pr.celda.x, pr.celda.z))) { choca = true; break; }
+                if (choca) continue;
+                foreach (PasoRama pr in rama.pasos) colsNodo.Add(new Vector2Int(pr.celda.x, pr.celda.z));
                 chunksUsados.Add(ch);
                 nodo.ramas.Add(rama);
                 puesta = true;
@@ -8138,7 +8286,10 @@ public class WorldGenerator : MonoBehaviour
             {
                 Vector3Int chA = CeldaAMacroChunk(nodo.ramas[i].fin), chB = CeldaAMacroChunk(nodo.ramas[j].fin);
                 if (chA == chB) continue;
-                int camino = DistanciaEnIslaChunks(chA, chB) * macroSize;
+                // Puntas en islas distintas (o en un puente del vacío): unir islas siempre es atajo.
+                bool mismaIsla = EnIsla(chA.x, chA.y, chA.z) && EnIsla(chB.x, chB.y, chB.z)
+                    && RegionDeChunk(chA.x, chA.y, chA.z) == RegionDeChunk(chB.x, chB.y, chB.z);
+                int camino = mismaIsla ? DistanciaEnIslaChunks(chA, chB) * macroSize : 9999;
                 int cruce = nodo.ramas[i].largo + nodo.ramas[j].largo;
                 if (camino >= factorAtajoPuente * cruce) mejor = Mathf.Max(mejor, camino);
                 else mejor = Mathf.Max(mejor, 0);
@@ -8151,7 +8302,12 @@ public class WorldGenerator : MonoBehaviour
             int h = HashCelda(c + d * 7, semilla);
             if ((h & 0xFFFF) / 65535f >= probabilidadRamaRota) continue;
             int largo = 1 + (int)((uint)(h >> 16) % 3u); // 1 a 3 celdas de arranque
-            nodo.ramas.Add(new RamaNodo { fin = c + d * largo, dir = d, largo = largo, rota = true });
+            var rota = new RamaNodo { fin = c + d * largo, dir = d, largo = largo, rota = true };
+            rota.pasos = PlanRama(c, rota, semilla);
+            if (rota.pasos == null) continue;
+            bool chocaRota = false;
+            foreach (PasoRama pr in rota.pasos) if (colsNodo.Contains(new Vector2Int(pr.celda.x, pr.celda.z))) { chocaRota = true; break; }
+            if (!chocaRota) nodo.ramas.Add(rota);
         }
         return nodo;
     }
@@ -8165,6 +8321,19 @@ public class WorldGenerator : MonoBehaviour
     /// sala (hueco sin piso), a una sala colosal, o si se sale de la isla.
     /// En `avance` deja cuántas celdas recorrió (sirve para decidir si queda una rama rota).
     /// </summary>
+    /// <summary>
+    /// ¿Se puede llegar caminando a este chunk? Dentro de una isla, solo si está conectado a su
+    /// esqueleto (los sueltos se descartan al generar). Fuera de las islas, lo que no es vacío es
+    /// un puente entre islas o la columna-pozo: transitables.
+    /// </summary>
+    private bool EsEstructuraTransitable(Vector3Int ch)
+    {
+        int t = ObtenerTipoMacroChunk(ch.x, ch.y, ch.z);
+        if (t == 9 || t == 10) return false;
+        if (!EnIsla(ch.x, ch.y, ch.z)) return true;
+        return ChunksConectadosDeIsla(RegionDeChunk(ch.x, ch.y, ch.z)).Contains(ch);
+    }
+
     private List<(Vector3Int fin, int largo)> PuntasPosiblesRama(Vector3Int c, Vector3Int d, HashSet<Vector3Int> set, int largoMax, out int avance)
     {
         var res = new List<(Vector3Int, int)>();
@@ -8173,17 +8342,16 @@ public class WorldGenerator : MonoBehaviour
         {
             Vector3Int n = c + d * k;
             Vector3Int ch = CeldaAMacroChunk(n);
-            if (!EnIsla(ch.x, ch.y, ch.z)) break;
             int t = ObtenerTipoMacroChunk(ch.x, ch.y, ch.z);
             if (t == 10) break;
             avance = k;
 
-            if (EsCeldaPisable(n) && set.Contains(ch)) res.Add((n, k));
+            if (EsCeldaPisable(n) && EsEstructuraTransitable(ch)) res.Add((n, k));
             for (int dy = 1; dy <= desnivelMaxPuenteCeldas && dy < k; dy++) // dy < k: espacio para la pendiente
             {
                 Vector3Int arriba = n + Vector3Int.up * dy, abajo = n + Vector3Int.down * dy;
-                if (EsCeldaPisable(arriba) && set.Contains(CeldaAMacroChunk(arriba))) res.Add((arriba, k));
-                if (EsCeldaPisable(abajo) && set.Contains(CeldaAMacroChunk(abajo))) res.Add((abajo, k));
+                if (EsCeldaPisable(arriba) && EsEstructuraTransitable(CeldaAMacroChunk(arriba))) res.Add((arriba, k));
+                if (EsCeldaPisable(abajo) && EsEstructuraTransitable(CeldaAMacroChunk(abajo))) res.Add((abajo, k));
             }
 
             // Hueco SIN piso de una estructura: el aire de adentro de una sala o un pozo. Cruzarlo
@@ -8194,68 +8362,293 @@ public class WorldGenerator : MonoBehaviour
     }
 
     /// <summary>
-    /// ¿La rama pasa solo "a lo corto" por las estructuras? Recorre celda por celda (incluida la
-    /// bajada en 45°/zigzag, que el rayo recto no revisa) y rechaza si:
-    ///  · corre por adentro de un pasillo más de maxCeldasPasilloAtravesadas celdas seguidas
-    ///    (cruzarlo de lado a lado o cortar una esquina sí vale; ir a lo largo, no);
-    ///  · pasa por el aire de adentro de una sala/pozo (hueco sin piso) o por una sala colosal.
+    /// Piezas de una rama, celda por celda, desde el nodo hasta la celda ANTERIOR a la llegada (la
+    /// llegada es el pasillo y no lleva pieza). Devuelve null si no hay forma válida.
+    ///
+    ///  · Rama rota: rectas hasta su punta.
+    ///  · Desnivel corto (hasta escalonesSeguidosMax): tramo plano y al final las rampas.
+    ///  · Desnivel largo: SERPENTEA. Sube unos escalones, descanso, gira a un costado y sube por
+    ///    ahí, descanso, avanza, descanso, vuelve a la línea... (una S vista desde arriba). Nunca
+    ///    pisa dos veces la misma columna, así que no quedan escaleras encima de otras. Si el
+    ///    costado está ocupado prueba el otro; si ninguno sirve, sube derecho.
     /// </summary>
-    private bool RecorridoRamaValido(Vector3Int centro, RamaNodo r)
+    private List<PasoRama> PlanRama(Vector3Int c, RamaNodo r, int semilla)
     {
-        List<Vector3Int> pts = RecorridoRama(centro, r);
-        int seguidas = 0;
-        for (int i = 1; i < pts.Count; i++)
+        if (r.rota)
         {
-            Vector3Int a = pts[i - 1], b = pts[i];
-            Vector3Int paso = new Vector3Int(System.Math.Sign(b.x - a.x), System.Math.Sign(b.y - a.y), System.Math.Sign(b.z - a.z));
-            Vector3Int p = a;
-            while (p != b)
-            {
-                p += paso;
-                if (p == r.fin) return true; // la punta es un pasillo: llegar ahí es el objetivo
+            var rotas = new List<PasoRama>();
+            for (int k = 1; k <= r.largo; k++)
+                rotas.Add(new PasoRama { celda = c + r.dir * k, dir = r.dir, tipo = 0, alturaLlegada = c.y });
+            return ValidarPlan(c, r, rotas) ? rotas : null;
+        }
 
-                int t = TipoChunkDeCelda(p);
-                if (t == 10) return false;
-                bool hueca = t != 9 && IsCellEmpty(p.x, p.y, p.z);
-                if (!hueca) { seguidas = 0; continue; }
-                if (IsCellEmpty(p.x, p.y - 1, p.z)) return false; // aire de adentro de una sala o pozo
-                if (++seguidas > maxCeldasPasilloAtravesadas) return false;
+        int desnivel = r.fin.y - c.y, falta = Mathf.Abs(desnivel), sy = desnivel >= 0 ? 1 : -1;
+        int seguidos = Mathf.Max(1, escalonesSeguidosMax);
+        int lado0 = (HashCelda(c + r.dir * 31, semilla) & 1) == 0 ? 1 : -1;
+
+        if (falta > seguidos)
+        {
+            foreach (int lado in new[] { lado0, -lado0 })
+            {
+                List<PasoRama> s = PlanSerpentea(c, r, sy, falta, seguidos, lado);
+                if (s != null && ValidarPlan(c, r, s)) return s;
             }
+        }
+        List<PasoRama> recto = PlanRecto(c, r, sy, falta);
+        return recto != null && ValidarPlan(c, r, recto) ? recto : null;
+    }
+
+    /// <summary>Tramo plano y después todas las rampas seguidas, en línea recta hacia la llegada.</summary>
+    private List<PasoRama> PlanRecto(Vector3Int c, RamaNodo r, int sy, int falta)
+    {
+        int columnas = r.largo - 1;
+        if (columnas < falta) return null;
+        var plan = new List<PasoRama>();
+        int y = c.y;
+        for (int k = 1; k <= columnas; k++)
+        {
+            Vector3Int col = c + r.dir * k;
+            if (k <= columnas - falta) plan.Add(new PasoRama { celda = new Vector3Int(col.x, y, col.z), dir = r.dir, tipo = 0, alturaLlegada = y });
+            else
+            {
+                int baseY = sy > 0 ? y : y - 1;
+                y += sy;
+                plan.Add(new PasoRama { celda = new Vector3Int(col.x, baseY, col.z), dir = r.dir, tipo = 1, sube = sy > 0, alturaLlegada = y });
+            }
+        }
+        return plan;
+    }
+
+    /// <summary>
+    /// La S: [escalones hacia adelante] descanso [escalones al costado] descanso [escalones
+    /// adelante] descanso [vuelta a la línea] descanso ... hasta resolver el desnivel; después,
+    /// plano hasta la llegada. El tramo plano sobrante va AL PRINCIPIO (cerca del nodo).
+    /// </summary>
+    private List<PasoRama> PlanSerpentea(Vector3Int c, RamaNodo r, int sy, int falta, int seguidos, int lado)
+    {
+        Vector3Int perp = new Vector3Int(r.dir.z, 0, r.dir.x) * lado;
+        var plan = new List<PasoRama>();
+        Vector3Int pos = c; int y = c.y, offset = 0, quedan = falta;
+
+        void Paso(Vector3Int dir, int tipo)
+        {
+            pos += dir;
+            if (tipo == 1)
+            {
+                int baseY = sy > 0 ? y : y - 1;
+                y += sy;
+                plan.Add(new PasoRama { celda = new Vector3Int(pos.x, baseY, pos.z), dir = dir, tipo = 1, sube = sy > 0, alturaLlegada = y });
+                quedan--;
+            }
+            else plan.Add(new PasoRama { celda = new Vector3Int(pos.x, y, pos.z), dir = dir, tipo = tipo, alturaLlegada = y });
+        }
+        void Escalones(Vector3Int dir, int n) { for (int i = 0; i < n; i++) Paso(dir, quedan > 0 ? 1 : 0); }
+
+        int vueltas = 0;
+        while (quedan > 0 && vueltas++ < 8)
+        {
+            Escalones(r.dir, Mathf.Min(seguidos, quedan));              // adelante
+            if (quedan == 0) break;
+            Paso(r.dir, 2);                                              // descanso (gira)
+            int afuera = Mathf.Min(seguidos, quedan);
+            Escalones(perp, afuera); offset += afuera;                   // al costado
+            Paso(perp, 2); offset++;                                     // descanso (gira)
+            Escalones(r.dir, Mathf.Min(seguidos, quedan));               // adelante, corrido
+            Paso(r.dir, 2);                                              // descanso (gira de vuelta)
+            for (int i = 0; i < offset - 1; i++) Paso(-perp, quedan > 0 ? 1 : 0); // vuelta a la línea
+            Paso(-perp, 2); offset = 0;                                  // descanso, otra vez en la línea
+        }
+        if (quedan > 0) return null;
+
+        // Plano que sobra: al principio, empujando todo hacia adelante.
+        int usado = Vector3.Dot(pos - c, (Vector3)r.dir) > 0 ? Mathf.RoundToInt(Vector3.Dot(pos - c, (Vector3)r.dir)) : 0;
+        int sobra = (r.largo - 1) - usado;
+        if (sobra < 0) return null;
+        var final = new List<PasoRama>();
+        for (int k = 1; k <= sobra; k++)
+            final.Add(new PasoRama { celda = c + r.dir * k, dir = r.dir, tipo = 0, alturaLlegada = c.y });
+        foreach (PasoRama p in plan)
+        {
+            PasoRama q = p; q.celda += r.dir * sobra; final.Add(q);
+        }
+        // Lo último tiene que quedar justo antes de la llegada, a su altura.
+        PasoRama ultimo = final[final.Count - 1];
+        Vector3Int antes = r.fin - r.dir;
+        if (new Vector3Int(ultimo.celda.x, ultimo.alturaLlegada, ultimo.celda.z) != antes) return null;
+        return final;
+    }
+
+    /// <summary>
+    /// Reglas de un plan: nunca dos piezas en la misma columna (X,Z) — ni encima ni abajo —, las
+    /// vueltas al costado solo por aire (chunks vacíos), y al atravesar estructuras solo "a lo
+    /// corto" (máximo maxCeldasPasilloAtravesadas de pasillo seguidas, nunca el aire de adentro de
+    /// una sala o un pozo, nunca una sala colosal).
+    /// </summary>
+    private bool ValidarPlan(Vector3Int c, RamaNodo r, List<PasoRama> plan)
+    {
+        var columnas = new HashSet<Vector2Int> { new Vector2Int(c.x, c.z) };
+        int seguidas = 0;
+        foreach (PasoRama p in plan)
+        {
+            if (!columnas.Add(new Vector2Int(p.celda.x, p.celda.z))) return false;
+            int t = TipoChunkDeCelda(p.celda);
+            if (t == 10) return false;
+            bool desvio = p.dir != r.dir || p.tipo == 2;
+            if (desvio && t != 9) return false;
+            bool hueca = t != 9 && IsCellEmpty(p.celda.x, p.celda.y, p.celda.z);
+            if (!hueca) { seguidas = 0; continue; }
+            if (IsCellEmpty(p.celda.x, p.celda.y - 1, p.celda.z)) return false;
+            if (++seguidas > maxCeldasPasilloAtravesadas) return false;
         }
         return true;
     }
 
-    /// <summary>
-    /// Recorrido de una rama en celdas, para dibujarla (y después para poner las piezas): tramo
-    /// plano desde el nodo y, si hay desnivel, los últimos |dy| avances lo resuelven:
-    ///  · 45°: cada celda avanza 1 y sube/baja 1 (puntos en diagonal).
-    ///  · zigzag: en cada celda primero baja/sube 1 en vertical y después avanza 1 plano.
-    /// Cada par de puntos consecutivos es UN tramo: plano, diagonal o vertical.
-    /// </summary>
+    /// <summary>Recorrido para dibujar: centro, la salida de cada pieza y la llegada.</summary>
     public List<Vector3Int> RecorridoRama(Vector3Int centro, RamaNodo r)
     {
         var pts = new List<Vector3Int> { centro };
-        int dy = r.fin.y - centro.y;
-        int pasos = Mathf.Abs(dy);
-        int sy = dy > 0 ? 1 : -1;
-        Vector3Int p = centro;
+        if (r.pasos != null)
+            foreach (PasoRama p in r.pasos) pts.Add(new Vector3Int(p.celda.x, p.alturaLlegada, p.celda.z));
+        if (!r.rota) pts.Add(r.fin);
+        return pts;
+    }
 
-        int planos = Mathf.Max(0, r.largo - pasos);
-        if (planos > 0) { p += r.dir * planos; pts.Add(p); }
+    // ---------- Piezas de los nodos colgantes ----------
 
-        for (int i = 0; i < pasos; i++)
+    private struct PiezaExterior { public GameObject prefab; public Vector3 pos; public Quaternion rot; public string nombre; }
+    private readonly Dictionary<Vector3Int, Dictionary<Vector3Int, List<PiezaExterior>>> cachePiezasExt = new Dictionary<Vector3Int, Dictionary<Vector3Int, List<PiezaExterior>>>();
+    private readonly Dictionary<GameObject, (Vector3 largo, Vector3 subida)> cacheEjesPrefab = new Dictionary<GameObject, (Vector3, Vector3)>();
+
+    /// <summary>
+    /// Mide el modelo (en el espacio de la raíz del prefab): hacia dónde corre a lo largo y, si es
+    /// una rampa, hacia qué lado SUBE. Así no importa cómo lo exportaste ni dónde quedó el pivote
+    /// en planta: se gira solo.
+    /// </summary>
+    private (Vector3 largo, Vector3 subida) EjesDePrefab(GameObject prefab)
+    {
+        if (cacheEjesPrefab.TryGetValue(prefab, out var ejes)) return ejes;
+        // Ejes en la orientación con que viene el prefab (incluida la rotación de su raíz, típica de
+        // los FBX de Blender), relativos a su pivote. Al instanciar se le SUMA el giro en Y.
+        Matrix4x4 aRaiz = Matrix4x4.Translate(-prefab.transform.position);
+        var pts = new List<Vector3>();
+        foreach (MeshFilter mf in prefab.GetComponentsInChildren<MeshFilter>(true))
         {
-            if (r.zigzag)
+            if (mf.sharedMesh == null) continue;
+            Matrix4x4 m = aRaiz * mf.transform.localToWorldMatrix;
+            // En el editor se puede leer aunque el FBX tenga Read/Write apagado; en un build no:
+            // ahí hay que prenderlo en el import (o cae al eje Z por defecto).
+            try { foreach (Vector3 v in mf.sharedMesh.vertices) pts.Add(m.MultiplyPoint3x4(v)); }
+            catch (System.Exception) { }
+        }
+        Vector3 largo = Vector3.forward, subida = Vector3.forward;
+        if (pts.Count > 0)
+        {
+            Vector3 mn = pts[0], mx = pts[0];
+            foreach (Vector3 p in pts) { mn = Vector3.Min(mn, p); mx = Vector3.Max(mx, p); }
+            largo = (mx.x - mn.x) > (mx.z - mn.z) ? Vector3.right : Vector3.forward;
+            subida = largo;
+            float alto = mx.y - mn.y;
+            if (alto > 2f)
             {
-                p += Vector3Int.up * sy; pts.Add(p);   // vertical
-                p += r.dir; pts.Add(p);                 // plano
-            }
-            else
-            {
-                p += r.dir + Vector3Int.up * sy; pts.Add(p); // 45°
+                Vector3 bajo = Vector3.zero, arriba = Vector3.zero; int nb = 0, na = 0;
+                foreach (Vector3 p in pts)
+                {
+                    if (p.y < mn.y + alto * 0.25f) { bajo += p; nb++; }
+                    else if (p.y > mx.y - alto * 0.25f) { arriba += p; na++; }
+                }
+                if (nb > 0 && na > 0)
+                {
+                    Vector3 d = arriba / na - bajo / nb; d.y = 0f;
+                    if (d.sqrMagnitude > 0.01f) subida = Vector3.Dot(d, largo) >= 0 ? largo : -largo;
+                }
             }
         }
-        return pts;
+        else Debug.LogWarning($"[PasarelasExt] No pude leer la malla de '{prefab.name}' (¿Read/Write apagado en el import?). Se asume que corre en Z.");
+        ejes = (largo, subida);
+        cacheEjesPrefab[prefab] = ejes;
+        return ejes;
+    }
+
+    private static GameObject ElegirPrefab(GameObject[] lista, int hash)
+    {
+        if (lista == null || lista.Length == 0) return null;
+        GameObject p = lista[(int)((uint)hash % (uint)lista.Length)];
+        return p;
+    }
+
+    /// <summary>
+    /// Plan de piezas de una isla, por celda (para que cada pieza se prenda y apague con su celda).
+    /// Por cada nodo: plataforma en el centro; por cada rama, columna por columna desde el nodo:
+    /// tramos planos, después las rampas que resuelven el desnivel, y la celda de llegada (el
+    /// pasillo) no lleva nada. Las ramas rotas son todo recta hasta su punta.
+    /// </summary>
+    private Dictionary<Vector3Int, List<PiezaExterior>> PiezasExterioresDeRegion(Vector3Int region)
+    {
+        if (cachePiezasExt.TryGetValue(region, out var plan)) return plan;
+        plan = new Dictionary<Vector3Int, List<PiezaExterior>>();
+        cachePiezasExt[region] = plan;
+        if (!generarPasarelasExteriores) return plan;
+
+        void Agregar(Vector3Int celda, GameObject prefab, Vector3 pos, Vector3 dirDeseada, bool usarSubida, string nombre)
+        {
+            if (prefab == null) return;
+            var (largo, subida) = EjesDePrefab(prefab);
+            Vector3 local = usarSubida ? subida : largo;
+            float yaw = Vector3.SignedAngle(local, dirDeseada, Vector3.up);
+            if (!plan.TryGetValue(celda, out var lista)) plan[celda] = lista = new List<PiezaExterior>();
+            lista.Add(new PiezaExterior { prefab = prefab, pos = pos, rot = Quaternion.AngleAxis(yaw, Vector3.up) * prefab.transform.rotation, nombre = nombre });
+        }
+
+        int semilla = semillaDelMundo ^ 0x6A11;
+        foreach (NodoIsla n in NodosDeIsla(region))
+        {
+            Vector3 up = Vector3.up * alturaPasarelaExterior;
+            Agregar(n.centro, ElegirPrefab(prefabsPasarelaExtNodo, HashCelda(n.centro, semilla)), CeldaACentroMundoPiso(n.centro) + up, Vector3.forward, false, $"PasarelaExt_Nodo {n.centro}");
+
+            foreach (RamaNodo r in n.ramas)
+            {
+                if (r.pasos == null) continue;
+                foreach (PasoRama p in r.pasos)
+                {
+                    Vector3 d = new Vector3(p.dir.x, 0, p.dir.z);
+                    Vector3 pos = CeldaACentroMundoPiso(p.celda) + up;
+                    if (p.tipo == 1)
+                        // Subiendo, lo alto mira hacia donde avanza; bajando, hacia atrás.
+                        Agregar(p.celda, ElegirPrefab(prefabsPasarelaExtRampa, HashCelda(p.celda, semilla)), pos, p.sube ? d : -d, true, $"PasarelaExt_Rampa {p.celda}");
+                    else if (p.tipo == 2)
+                        Agregar(p.celda, ElegirPrefab(prefabsPasarelaExtNodo, HashCelda(p.celda, semilla)), pos, Vector3.forward, false, $"PasarelaExt_Descanso {p.celda}");
+                    else
+                        Agregar(p.celda, ElegirPrefab(prefabsPasarelaExtRecta, HashCelda(p.celda, semilla)), pos, d, false, $"PasarelaExt_Recta {p.celda}");
+                }
+            }
+        }
+        return plan;
+    }
+
+    /// <summary>Instancia las piezas de pasarela exterior que caen en esta celda (si su isla tiene nodos).</summary>
+    private void IntentarGenerarPasarelasExteriores(Vector3Int celda)
+    {
+        if (!generarPasarelasExteriores) return;
+        // Un nodo vive en el aire de UNA región, pero sus ramas pueden llegar a la torre vecina:
+        // se revisan los planes de las regiones cercanas (cada uno se calcula una sola vez).
+        Vector3Int m = CeldaAMacroChunk(celda);
+        var regiones = new HashSet<Vector3Int>();
+        int alcance = Mathf.CeilToInt((float)Mathf.Max(largoPuenteCeldas.x, largoPuenteCeldas.y) / macroSize) + 1;
+        for (int dx = -alcance; dx <= alcance; dx += alcance)
+            for (int dz = -alcance; dz <= alcance; dz += alcance)
+                for (int dy = -1; dy <= 1; dy++)
+                    regiones.Add(RegionDeChunk(m.x + dx, m.y + dy, m.z + dz));
+        foreach (Vector3Int region in regiones)
+        {
+            if (!PiezasExterioresDeRegion(region).TryGetValue(celda, out var piezas)) continue;
+            foreach (PiezaExterior p in piezas)
+            {
+                GameObject go = Instantiate(p.prefab, p.pos, p.rot, transform);
+                go.name = p.nombre;
+                go.SetActive(false);
+                RegistrarEnCelda(celda, go);
+            }
+        }
     }
 
     private static int HashCelda(Vector3Int c, int semilla)

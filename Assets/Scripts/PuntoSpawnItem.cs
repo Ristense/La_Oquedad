@@ -33,6 +33,12 @@ public class PuntoSpawnItem : MonoBehaviour
     public float yawBase = 0f;
     [Tooltip("Solo con Mirar Al Centro. Giro extra al azar, hasta este ángulo para cada lado, DESPUÉS de apuntar al centro.")]
     [Range(0f, 45f)] public float giroAlAzar = 15f;
+    [Tooltip("Giro al azar en Y (grados, para cada lado) sobre la rotación del punto. 180 = cualquier dirección. 0 = sale tal cual. Determinista por semilla. (Con Mirar Al Centro se usa Giro Al Azar en vez de esto.)")]
+    [Range(0f, 180f)] public float giroLibreY = 0f;
+
+    [Header("Piso (opcional)")]
+    [Tooltip("ON = la BASE del objeto (lo más bajo de su malla) queda a la altura de este punto, sin importar dónde tenga el pivote el modelo. Poné el empty sobre el piso y el objeto queda apoyado: ni hundido ni flotando.")]
+    public bool pegarAlPiso = false;
 
     [Header("Grupo Excluyente (opcional)")]
     [Tooltip("Vacío (default) = este punto es TOTALMENTE independiente de los demás.\n\nCada nombre es un LUGAR que el objeto ocupa. Un punto puede ocupar varios separados por comas: en el palet la caja grande pide 'E1, E2, E3, E4', el montón de tubos 'E1, E2' y cada barril el suyo ('E1'). Se evalúan de mayor a menor Prioridad (entre iguales, al azar): un punto solo tira sus dados si TODOS sus lugares siguen libres, y si spawnea los ocupa.")]

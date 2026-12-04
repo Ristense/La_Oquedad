@@ -31,7 +31,22 @@ public class CameraBobbing : MonoBehaviour
     [Tooltip("Velocidad con la que la cámara regresa al centro al detenerse.")]
     public float velocidadRetorno = 8f;
 
+    [Header("Salto y Aterrizaje")]
+    [Tooltip("Cuánto baja la cámara (m) al despegar en un salto. 0 = apagado.")]
+    public float bajadaAlSaltar = 0.05f;
+    [Tooltip("Cuánto baja la cámara (m) por cada m/s de velocidad de caída al aterrizar. Después rebota sola hacia arriba.")]
+    public float bajadaPorVelocidadAterrizaje = 0.012f;
+    [Tooltip("Tope (m) de la bajada al aterrizar, para caídas largas.")]
+    public float bajadaMaximaAterrizaje = 0.18f;
+    [Tooltip("Rigidez del resorte que devuelve la cámara. Más alto = vuelve más rápido.")]
+    public float rigidezResorte = 120f;
+    [Tooltip("Amortiguación del resorte. Bajo = rebota más (se pasa un poquito para arriba).")]
+    public float amortiguacionResorte = 14f;
+
     private Vector3 posicionLocalInicial;
+    private float offsetSalto = 0f, velOffsetSalto = 0f, velYAnterior = 0f;
+    private bool enSueloAnterior = true;
+    private float offsetSaltoAplicado = 0f;
     private float temporizador = 0f;
 
     // Referencias al jugador
@@ -132,8 +147,23 @@ public class CameraBobbing : MonoBehaviour
             temporizador = Mathf.MoveTowards(temporizador, 0f, Time.deltaTime * velocidadRetorno);
         }
 
+        // 2.5. Salto y aterrizaje: impulsos sobre un resorte (baja, vuelve y se pasa un poquito arriba).
+        bool enSuelo = playerMovement.EnSuelo;
+        float velY = playerRb.linearVelocity.y;
+        if (enSueloAnterior && !enSuelo && velY > 0.5f)
+            velOffsetSalto -= bajadaAlSaltar * 12f;
+        else if (!enSueloAnterior && enSuelo && velYAnterior < -1f)
+            velOffsetSalto -= Mathf.Min(-velYAnterior * bajadaPorVelocidadAterrizaje, bajadaMaximaAterrizaje) * 12f;
+        enSueloAnterior = enSuelo;
+        velYAnterior = velY;
+        float dt = Mathf.Min(Time.deltaTime, 0.05f);
+        velOffsetSalto += (-rigidezResorte * offsetSalto - amortiguacionResorte * velOffsetSalto) * dt;
+        offsetSalto += velOffsetSalto * dt;
+
         // 3. Aplicar de forma suave los offsets a la posición local de la cámara (Lerp)
         Vector3 posicionDestino = posicionLocalInicial + new Vector3(offsetX, offsetY, 0f) + ruidoAleatorio;
-        transform.localPosition = Vector3.Lerp(transform.localPosition, posicionDestino, Time.deltaTime * velocidadRetorno);
+        Vector3 suave = Vector3.Lerp(transform.localPosition - Vector3.up * offsetSaltoAplicado, posicionDestino, Time.deltaTime * velocidadRetorno);
+        transform.localPosition = suave + Vector3.up * offsetSalto;
+        offsetSaltoAplicado = offsetSalto;
     }
 }
